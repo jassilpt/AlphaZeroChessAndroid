@@ -1,0 +1,388 @@
+package com.jassilpt.alphazerochess.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jassilpt.alphazerochess.engine.BoardMode
+import com.jassilpt.alphazerochess.training.TrainingManager
+import com.jassilpt.alphazerochess.training.TrainingService
+import kotlin.math.abs
+import kotlin.math.max
+
+@Composable
+fun TrainerScreen(
+    onExportJson: () -> Unit,
+    onImportJson: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val state by TrainingManager.uiState.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Mode Switcher (5x5 vs 8x8)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text("Board Mode (Separate Saved Brains)", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in BoardMode.entries) {
+                        val selected = state.mode == m
+                        Button(
+                            onClick = { TrainingManager.switchMode(m) },
+                            enabled = !state.isTraining,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) Color(0xFF6366F1) else Color(0xFF1E293B)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(m.shortLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. AI Strength & Development Progress %
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("AI Development Strength", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "${state.strengthPercent.toInt()}% (Est. Elo ~${state.estimatedElo})",
+                        color = Color(0xFF10B981),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { (state.strengthPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                    color = Color(0xFF10B981),
+                    trackColor = Color(0xFF0B0F19)
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatMiniBox(
+                        label = "vs Random",
+                        value = state.winRateVsRandom?.let { "${it.toInt()}%" } ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatMiniBox(
+                        label = "vs Greedy",
+                        value = state.winRateVsGreedy?.let { "${it.toInt()}%" } ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatMiniBox(
+                        label = "vs Past Self",
+                        value = state.winRateVsPast?.let { "${it.toInt()}%" } ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 3. Controls & MCTS Depth
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (state.isTraining) TrainingService.stop(ctx)
+                            else TrainingService.start(ctx)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.isTraining) Color(0xFFF59E0B) else Color(0xFF10B981)
+                        ),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text(
+                            if (state.isTraining) "Pause Training" else "Start Background Train",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0B0F19)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { TrainingManager.runManualBenchmark(ctx) },
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("Benchmark", fontSize = 12.sp)
+                    }
+                }
+
+                Text("MCTS Iterations (Thinking Depth): ${state.mctsDepth}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(10, 25, 50, 100).forEach { depth ->
+                        val active = state.mctsDepth == depth
+                        OutlinedButton(
+                            onClick = { TrainingManager.setMctsDepth(depth) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (active) Color(0xFF6366F1) else Color.Transparent,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("$depth", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatMiniBox("Games", "${state.totalGames}", Modifier.weight(1f))
+                    StatMiniBox("NN Steps", "${state.trainingSteps}", Modifier.weight(1f))
+                    StatMiniBox(
+                        "Loss (V+P)",
+                        if (state.lastValLoss != null && state.lastPolLoss != null)
+                            String.format("%.2f", state.lastValLoss!! + state.lastPolLoss!!)
+                        else "—",
+                        Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 4. Live Self-Play Board
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Live Self-Play Board", color = Color.White, fontWeight = FontWeight.Bold)
+                    Switch(
+                        checked = state.showLiveBoard,
+                        onCheckedChange = { TrainingManager.setShowLiveBoard(it) }
+                    )
+                }
+                if (state.showLiveBoard) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Eval bar
+                        val whitePct = ((state.liveEval + 1f) / 2f).coerceIn(0.05f, 0.95f)
+                        Box(
+                            modifier = Modifier
+                                .width(14.dp)
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1E293B))
+                                .border(1.dp, Color(0xFF27324D), RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(whitePct)
+                                    .background(Color.White)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        ChessBoardView(
+                            state = state.liveState,
+                            modifier = Modifier.width(240.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "NN Eval: ${if (state.liveEval >= 0) "+" else ""}${String.format("%.2f", state.liveEval)} • Buffer: ${state.bufferSize} pos",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+            }
+        }
+
+        // 5. Emergent Piece Values
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text("Emergent Piece Values (Zero-Hint Probe)", color = Color.White, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                val names = listOf(5 to "♕ Queen", 4 to "♖ Rook", 3 to "♗ Bishop", 2 to "♘ Knight", 1 to "♙ Pawn")
+                val maxAbs = max(0.25f, state.emergentPieceValues.values.maxOfOrNull { abs(it) } ?: 0.25f)
+                for ((pType, label) in names) {
+                    val v = state.emergentPieceValues[pType] ?: 0f
+                    val frac = (v / maxAbs).coerceIn(0f, 1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = Color(0xFFE2E8F0), fontSize = 13.sp, modifier = Modifier.width(82.dp))
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(99.dp)),
+                            color = Color(0xFF6366F1),
+                            trackColor = Color(0xFF0B0F19)
+                        )
+                        Text(
+                            String.format("%+.2f", v),
+                            color = Color(0xFF10B981),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(52.dp).padding(start = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Progress Chart
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text("Strength % & Loss Progress", color = Color.White, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                ProgressChart(
+                    strengthHist = state.strengthHistory,
+                    lossHist = state.lossHistory,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0B0F19))
+                )
+            }
+        }
+
+        // 7. Persistence & Reset
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(onClick = onExportJson, modifier = Modifier.weight(1f)) {
+                    Text("Export JSON", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = onImportJson, modifier = Modifier.weight(1f)) {
+                    Text("Import JSON", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { TrainingManager.resetBrain(ctx) },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF43F5E)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Reset", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatMiniBox(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF0B0F19))
+            .border(1.dp, Color(0xFF27324D), RoundedCornerShape(8.dp))
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, color = Color(0xFF94A3B8), fontSize = 11.sp)
+        Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun ProgressChart(
+    strengthHist: List<Float>,
+    lossHist: List<Float>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.padding(8.dp)) {
+        val w = size.width
+        val h = size.height
+        if (strengthHist.size >= 2) {
+            val path = Path()
+            strengthHist.forEachIndexed { idx, v ->
+                val x = idx.toFloat() / (strengthHist.size - 1) * w
+                val y = h - (v.coerceIn(0f, 100f) / 100f) * h
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = Color(0xFF10B981), style = Stroke(width = 4f))
+        }
+        if (lossHist.size >= 2) {
+            val maxL = max(4f, lossHist.maxOrNull() ?: 4f)
+            val path = Path()
+            lossHist.forEachIndexed { idx, v ->
+                val x = idx.toFloat() / (lossHist.size - 1) * w
+                val y = h - (v.coerceIn(0f, maxL) / maxL) * h
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = Color(0xFF6366F1), style = Stroke(width = 3f))
+        }
+        drawLine(Color(0xFF1E293B), Offset(0f, h / 2f), Offset(w, h / 2f), strokeWidth = 1f)
+    }
+}

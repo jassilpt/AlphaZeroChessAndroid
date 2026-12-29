@@ -1,0 +1,140 @@
+package com.jassilpt.alphazerochess.ai
+
+import com.jassilpt.alphazerochess.engine.BoardMode
+import com.jassilpt.alphazerochess.engine.ChessEngine
+import com.jassilpt.alphazerochess.engine.ChessMove
+import com.jassilpt.alphazerochess.engine.ChessState
+import java.util.Random
+import kotlin.math.abs
+
+data class BenchmarkReport(
+    val winRateVsRandom: Float,
+    val winRateVsGreedy: Float,
+    val winRateVsPastSelf: Float?,
+    val strengthPercent: Float,
+    val estimatedElo: Int
+)
+
+object Benchmarks {
+    private val rng = Random()
+
+    // Used ONLY by the Level-2 Greedy Test Bot (never used in NN or MCTS training)
+    private val TEST_BOT_PIECE_VALUES = intArrayOf(0, 1, 3, 3, 5, 9, 100)
+
+    fun runFullBenchmark(
+        nn: NeuralNet,
+        pastCheckpoint: NeuralNet?,
+        gamesPerLevel: Int = 10
+    ): BenchmarkReport {
+        val vsRandom = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
+            moves[rng.nextInt(moves.size)]
+        }
+        val vsGreedy = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
+            greedyCaptureMove(state, moves)
+        }
+        val vsPast = if (pastCheckpoint != null) {
+            playMatchVsBot(nn, gamesPerLevel) { state, _ ->
+                MCTS.search(pastCheckpoint, state, iterations = 8, addDirichletNoise = false).bestMove!!
+            }
+        } else null
+
+        // Strength % combines Random (40%) + Greedy (60%) for an intuitive 0-100% progress meter
+        val strength = (vsRandom * 0.40f + vsGreedy * 0.60f).coerceIn(0f, 100f)
+        val elo = (400 + (strength / 100f) * 950).toInt()
+
+        return BenchmarkReport(
+            winRateVsRandom = vsRandom,
+            winRateVsGreedy = vsGreedy,
+            winRateVsPastSelf = vsPast,
+            strengthPercent = strength,
+            estimatedElo = elo
+        )
+    }
+
+    private fun playMatchVsBot(
+        nn: NeuralNet,
+        numGames: Int,
+        opponentPolicy: (ChessState, List<ChessMove>) -> ChessMove
+    ): Float {
+        var score = 0f
+        val mctsIters = if (nn.mode == BoardMode.MINI_5X5) 10 else 8
+        for (g in 0 until numGames) {
+            val aiSide = if (g % 2 == 0) 1 else -1
+            var state = ChessEngine.createInitialState(nn.mode)
+            val repMap = HashMap<Long, Int>()
+            var winner = 0
+
+            while (true) {
+                val h = state.positionHash()
+                val rc = (repMap[h] ?: 0) + 1
+                repMap[h] = rc
+                val moves = ChessEngine.generateLegalMoves(state)
+                val res = ChessEngine.getGameResult(state, rc, moves)
+                if (res != null) {
+                    winner = res.outcome
+                    break
+                }
+                val move = if (state.turn == aiSide) {
+                    MCTS.search(nn, state, iterations = mctsIters, addDirichletNoise = false).bestMove!!
+                } else {
+                    opponentPolicy(state, moves)
+                }
+                state = ChessEngine.applyMove(state, move)
+            }
+
+            if (winner == aiSide) score += 1f
+            else if (winner == 0) score += 0.5f
+        }
+        return (score / numGames) * 100f
+    }
+
+    private fun greedyCaptureMove(state: ChessState, moves: List<ChessMove>): ChessMove {
+        var bestScore = -1
+        val bestMoves = ArrayList<ChessMove>()
+        for (m in moves) {
+            val target = abs(state.board[m.to])
+            val valScore = if (target in 1..6) TEST_BOT_PIECE_VALUES[target] else 0
+            if (valScore > bestScore) {
+                bestScore = valScore
+                bestMoves.clear()
+                bestMoves.add(m)
+            } else if (valScore == bestScore) {
+                bestMoves.add(m)
+            }
+        }
+        return bestMoves[rng.nextInt(bestMoves.size)]
+    }
+
+    fun probeEmergentPieceValues(nn: NeuralNet): Map<Int, Float> {
+        val mode = nn.mode
+        val size = mode.size
+        val baseBoard = IntArray(mode.numSquares)
+        baseBoard[0] = -ChessEngine.KING // Black K at top-left
+        baseBoard[mode.numSquares - 1] = ChessEngine.KING // White K at bottom-right
+        val baseState = ChessState(mode, baseBoard, turn = 1)
+        val vBase = nn.evaluate(baseState, IntArray(0)).value
+
+        val testSquares = if (mode == BoardMode.MINI_5X5) {
+            intArrayOf(17, 13, 21, 11)
+        } else {
+            intArrayOf(35, 36, 27, 44) // d4, e4, d5, e3
+        }
+
+        val out = HashMap<Int, Float>()
+        for (piece in 1..5) {
+            var sum = 0f
+            var count = 0
+            for (sq in testSquares) {
+                val b = baseBoard.copyOf()
+                b[sq] = piece
+                if (!ChessEngine.isInCheck(b, size, -1)) {
+                    val ev = nn.evaluate(ChessState(mode, b, turn = 1), IntArray(0)).value
+                    sum += (ev - vBase)
+                    count++
+                }
+            }
+            out[piece] = if (count > 0) sum / count else 0f
+        }
+        return out
+    }
+}
