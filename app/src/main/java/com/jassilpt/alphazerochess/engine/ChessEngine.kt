@@ -100,6 +100,45 @@ object ChessEngine {
         }
     }
 
+    fun createRandomEndgameState(mode: BoardMode, rng: java.util.Random = java.util.Random()): ChessState {
+        val size = mode.size
+        val numSq = mode.numSquares
+        while (true) {
+            val b = IntArray(numSq)
+            val wk = rng.nextInt(numSq)
+            var bk: Int
+            do {
+                bk = rng.nextInt(numSq)
+            } while (bk == wk || (kotlin.math.abs(wk / size - bk / size) <= 1 && kotlin.math.abs(wk % size - bk % size) <= 1))
+            b[wk] = KING
+            b[bk] = -KING
+
+            val wCount = 1 + rng.nextInt(5)
+            val bCount = 1 + rng.nextInt(5)
+            for (side in intArrayOf(1, -1)) {
+                val cnt = if (side == 1) wCount else bCount
+                for (i in 0 until cnt) {
+                    val pType = 1 + rng.nextInt(5) // Uniformly random P..Q (zero piece-value bias)
+                    var sq = rng.nextInt(numSq)
+                    var tries = 0
+                    while ((b[sq] != EMPTY || (pType == PAWN && (sq / size == 0 || sq / size == size - 1))) && tries < 20) {
+                        sq = rng.nextInt(numSq)
+                        tries++
+                    }
+                    if (b[sq] == EMPTY && !(pType == PAWN && (sq / size == 0 || sq / size == size - 1))) {
+                        b[sq] = pType * side
+                    }
+                }
+            }
+
+            val turn = if (rng.nextBoolean()) 1 else -1
+            if (!isInCheck(b, size, -turn) && !hasInsufficientMaterial(b)) {
+                val st = ChessState(mode, b, turn = turn, castlingRights = 0)
+                if (generateLegalMoves(st).isNotEmpty()) return st
+            }
+        }
+    }
+
     fun flipSquare(sq: Int, size: Int): Int {
         val r = sq / size
         val c = sq % size

@@ -90,6 +90,8 @@ object TrainingManager {
         for (mode in BoardMode.entries) {
             val stats = BrainStorage.loadBrain(ctx, nets[mode]!!)
             persistedStats[mode] = stats
+            decisiveBuffers[mode]!!.clear()
+            decisiveBuffers[mode]!!.addAll(BrainStorage.loadDecisiveBuffer(ctx, mode))
         }
         initialized = true
         refreshUiFromMode(_uiState.value.mode)
@@ -242,6 +244,9 @@ object TrainingManager {
                 if (newTotalGames % 5 == 0) {
                     BrainStorage.saveBrain(appCtx, nn, curStats)
                 }
+                if (newTotalGames % 10 == 0 && decBuf.isNotEmpty()) {
+                    BrainStorage.saveDecisiveBuffer(appCtx, mode, decBuf)
+                }
 
                 val pvs = if (newTotalGames % 3 == 0) {
                     Benchmarks.probeEmergentPieceValues(nn)
@@ -281,6 +286,7 @@ object TrainingManager {
         val mode = _uiState.value.mode
         val stats = persistedStats[mode] ?: PersistedStats()
         BrainStorage.saveBrain(ctx.applicationContext, nets[mode]!!, stats)
+        BrainStorage.saveDecisiveBuffer(ctx.applicationContext, mode, decisiveBuffers[mode]!!)
         _uiState.value = _uiState.value.copy(isTraining = false)
     }
 
@@ -387,7 +393,12 @@ object TrainingManager {
         maxDecBuf: Int,
         onMove: (ChessState, Float) -> Unit
     ): Int {
-        var state = ChessEngine.createInitialState(nn.mode)
+        val endgameChance = if (nn.mode == BoardMode.STANDARD_8X8) 0.35f else 0.15f
+        var state = if (rng.nextFloat() < endgameChance) {
+            ChessEngine.createRandomEndgameState(nn.mode, rng)
+        } else {
+            ChessEngine.createInitialState(nn.mode)
+        }
         val repMap = HashMap<Long, Int>()
         val history = ArrayList<Triple<IntArray, IntArray, Pair<FloatArray, Int>>>(64)
         var winner = 0

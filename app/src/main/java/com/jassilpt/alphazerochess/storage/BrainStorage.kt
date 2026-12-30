@@ -135,9 +135,59 @@ object BrainStorage {
         }
     }
 
+    private fun decisiveFile(ctx: Context, mode: BoardMode) =
+        File(ctx.filesDir, "decisive_${mode.name.lowercase()}.bin")
+
+    fun saveDecisiveBuffer(ctx: Context, mode: BoardMode, samples: List<com.jassilpt.alphazerochess.ai.TrainingSample>) {
+        try {
+            val toSave = samples.takeLast(4000)
+            DataOutputStream(BufferedOutputStream(decisiveFile(ctx, mode).outputStream(), 32768)).use { out ->
+                out.writeInt(toSave.size)
+                for (s in toSave) {
+                    out.writeFloat(s.targetZ)
+                    out.writeInt(s.activeIndices.size)
+                    for (idx in s.activeIndices) out.writeShort(idx)
+                    out.writeInt(s.legalActions.size)
+                    for (i in s.legalActions.indices) {
+                        out.writeShort(s.legalActions[i])
+                        out.writeFloat(s.targetPi[i])
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadDecisiveBuffer(ctx: Context, mode: BoardMode): ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample> {
+        val out = ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample>()
+        try {
+            val f = decisiveFile(ctx, mode)
+            if (!f.exists()) return out
+            DataInputStream(BufferedInputStream(f.inputStream(), 32768)).use { inp ->
+                val count = inp.readInt()
+                for (c in 0 until count) {
+                    val z = inp.readFloat()
+                    val aLen = inp.readInt()
+                    val active = IntArray(aLen) { inp.readUnsignedShort() }
+                    val lLen = inp.readInt()
+                    val legal = IntArray(lLen)
+                    val pi = FloatArray(lLen)
+                    for (i in 0 until lLen) {
+                        legal[i] = inp.readUnsignedShort()
+                        pi[i] = inp.readFloat()
+                    }
+                    out.add(com.jassilpt.alphazerochess.ai.TrainingSample(active, legal, pi, z))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     fun clearBrain(ctx: Context, mode: BoardMode) {
         brainBinFile(ctx, mode).delete()
         brainJsonFile(ctx, mode).delete()
+        decisiveFile(ctx, mode).delete()
         statsFile(ctx, mode).delete()
     }
 }
