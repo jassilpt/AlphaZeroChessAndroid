@@ -144,6 +144,17 @@ fun TrainerScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        val report = TrainingManager.buildTrainingReport()
+                        clipboard.setText(AnnotatedString(report))
+                        Toast.makeText(ctx, "Report Card copied! Paste in chat.", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("📋 Copy Report Card (Share Progress)", fontSize = 13.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -165,7 +176,7 @@ fun TrainerScreen(
                         modifier = Modifier.weight(1.3f)
                     ) {
                         Text(
-                            if (state.isTraining) "Pause Training" else "Start Background Train",
+                            if (state.isTraining) "Pause Training" else "Start Training",
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0B0F19),
                             maxLines = 1
