@@ -181,7 +181,7 @@ object TrainingManager {
                     val iters = 8
                     for (i in 0 until iters) {
                         val batch = samplePrioritizedBatch(buf, decBuf, 32)
-                        val loss = nn.trainBatch(batch, lr = 0.002f)
+                        val loss = nn.trainBatch(batch, lr = 0.0008f)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
                     }

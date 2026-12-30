@@ -75,6 +75,28 @@ object MCTS {
         val rootActions = IntArray(rootMoves.size) {
             ChessEngine.moveToAction(rootMoves[it], rootState.turn, rootState.mode)
         }
+
+        // Pure-rule Mate-in-1 check (only inspects moves that give check)
+        val size = rootState.mode.size
+        for (i in rootMoves.indices) {
+            val nextState = ChessEngine.applyMove(rootState, rootMoves[i])
+            if (ChessEngine.isInCheck(nextState.board, size, nextState.turn) &&
+                ChessEngine.generateLegalMoves(nextState).isEmpty()
+            ) {
+                val pi = FloatArray(rootMoves.size)
+                pi[i] = 1f
+                val thoughts = listOf(
+                    MoveThought(
+                        move = rootMoves[i],
+                        algebraic = ChessEngine.moveToAlgebraic(rootMoves[i], size),
+                        visits = iterations,
+                        prior = 1f,
+                        qValue = 1f
+                    )
+                )
+                return MCTSResult(rootMoves[i], rootActions, pi, thoughts, 1f)
+            }
+        }
         val rootEval = nn.evaluate(rootState, rootActions)
         val rootPriors = rootEval.priors.copyOf()
 
