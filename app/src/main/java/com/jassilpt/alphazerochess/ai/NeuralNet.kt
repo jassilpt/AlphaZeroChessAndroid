@@ -40,6 +40,10 @@ class NeuralNet(val mode: BoardMode) {
     var stepCount: Int = 0
         private set
 
+    fun setStepCountForLoad(steps: Int) {
+        stepCount = steps
+    }
+
     private val rng = Random()
 
     lateinit var w1: FloatArray

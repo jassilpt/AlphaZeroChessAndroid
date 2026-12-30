@@ -38,7 +38,7 @@ import com.jassilpt.alphazerochess.ui.TrainerScreen
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        TrainingManager.init(applicationContext)
+        TrainingManager.initAsync(applicationContext)
 
         setContent {
             MaterialTheme(

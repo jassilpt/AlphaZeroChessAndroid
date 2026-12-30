@@ -70,18 +70,28 @@ object TrainingManager {
     private val pastCheckpoints = mutableMapOf<BoardMode, NeuralNet?>()
     private val persistedStats = mutableMapOf<BoardMode, PersistedStats>()
 
+    @Volatile
     private var initialized = false
 
     private val _uiState = MutableStateFlow(TrainerUiState())
     val uiState: StateFlow<TrainerUiState> = _uiState.asStateFlow()
 
+    fun initAsync(ctx: Context) {
+        if (initialized) return
+        val appCtx = ctx.applicationContext
+        scope.launch(Dispatchers.IO) {
+            init(appCtx)
+        }
+    }
+
+    @Synchronized
     fun init(ctx: Context) {
         if (initialized) return
-        initialized = true
         for (mode in BoardMode.entries) {
             val stats = BrainStorage.loadBrain(ctx, nets[mode]!!)
             persistedStats[mode] = stats
         }
+        initialized = true
         refreshUiFromMode(_uiState.value.mode)
     }
 

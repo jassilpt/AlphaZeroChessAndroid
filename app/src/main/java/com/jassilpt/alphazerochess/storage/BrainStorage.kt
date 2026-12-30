@@ -5,6 +5,10 @@ import com.jassilpt.alphazerochess.ai.NeuralNet
 import com.jassilpt.alphazerochess.engine.BoardMode
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 
 data class PersistedStats(
@@ -25,7 +29,10 @@ data class PersistedStats(
 )
 
 object BrainStorage {
-    private fun brainFile(ctx: Context, mode: BoardMode) =
+    private fun brainBinFile(ctx: Context, mode: BoardMode) =
+        File(ctx.filesDir, "brain_${mode.name.lowercase()}.bin")
+
+    private fun brainJsonFile(ctx: Context, mode: BoardMode) =
         File(ctx.filesDir, "brain_${mode.name.lowercase()}.json")
 
     private fun statsFile(ctx: Context, mode: BoardMode) =
@@ -33,7 +40,7 @@ object BrainStorage {
 
     fun saveBrain(ctx: Context, nn: NeuralNet, stats: PersistedStats) {
         try {
-            brainFile(ctx, nn.mode).writeText(nn.toJsonString())
+            saveBinaryWeights(brainBinFile(ctx, nn.mode), nn)
             val obj = JSONObject().apply {
                 put("totalGames", stats.totalGames)
                 put("decisiveGames", stats.decisiveGames)
@@ -57,10 +64,17 @@ object BrainStorage {
 
     fun loadBrain(ctx: Context, nn: NeuralNet): PersistedStats {
         try {
-            val bf = brainFile(ctx, nn.mode)
-            if (bf.exists()) {
-                nn.fromJsonString(bf.readText())
+            val binFile = brainBinFile(ctx, nn.mode)
+            val jsonFile = brainJsonFile(ctx, nn.mode)
+            if (binFile.exists()) {
+                loadBinaryWeights(binFile, nn)
+            } else if (jsonFile.exists()) {
+                // Migrate legacy JSON file to fast binary format
+                nn.fromJsonString(jsonFile.readText())
+                saveBinaryWeights(binFile, nn)
+                jsonFile.delete()
             }
+
             val sf = statsFile(ctx, nn.mode)
             if (sf.exists()) {
                 val obj = JSONObject(sf.readText())
@@ -94,8 +108,36 @@ object BrainStorage {
         return PersistedStats()
     }
 
+    private fun saveBinaryWeights(file: File, nn: NeuralNet) {
+        DataOutputStream(BufferedOutputStream(file.outputStream(), 32768)).use { out ->
+            out.writeInt(nn.stepCount)
+            val arrays = listOf(nn.w1, nn.b1, nn.w2, nn.b2, nn.wp, nn.bp, nn.wv1, nn.bv1, nn.wv2, nn.bv2)
+            for (arr in arrays) {
+                out.writeInt(arr.size)
+                for (v in arr) out.writeFloat(v)
+            }
+        }
+    }
+
+    private fun loadBinaryWeights(file: File, nn: NeuralNet) {
+        DataInputStream(BufferedInputStream(file.inputStream(), 32768)).use { inp ->
+            val steps = inp.readInt()
+            nn.reset()
+            val arrays = listOf(nn.w1, nn.b1, nn.w2, nn.b2, nn.wp, nn.bp, nn.wv1, nn.bv1, nn.wv2, nn.bv2)
+            for (arr in arrays) {
+                val len = inp.readInt()
+                for (i in 0 until len) {
+                    val v = inp.readFloat()
+                    if (i < arr.size) arr[i] = v
+                }
+            }
+            nn.setStepCountForLoad(steps)
+        }
+    }
+
     fun clearBrain(ctx: Context, mode: BoardMode) {
-        brainFile(ctx, mode).delete()
+        brainBinFile(ctx, mode).delete()
+        brainJsonFile(ctx, mode).delete()
         statsFile(ctx, mode).delete()
     }
 }
