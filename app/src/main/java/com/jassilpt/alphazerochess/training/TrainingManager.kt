@@ -393,7 +393,7 @@ object TrainingManager {
         maxDecBuf: Int,
         onMove: (ChessState, Float) -> Unit
     ): Int {
-        val endgameChance = if (nn.mode == BoardMode.STANDARD_8X8) 0.35f else 0.15f
+        val endgameChance = 0.15f
         var state = if (rng.nextFloat() < endgameChance) {
             ChessEngine.createRandomEndgameState(nn.mode, rng)
         } else {
@@ -466,7 +466,7 @@ object TrainingManager {
         size: Int
     ): List<TrainingSample> {
         val out = ArrayList<TrainingSample>(size)
-        val decCount = if (decBuf.isNotEmpty()) size / 2 else 0
+        val decCount = if (decBuf.isNotEmpty()) size / 5 else 0
         for (i in 0 until decCount) {
             out.add(decBuf[rng.nextInt(decBuf.size)])
         }
