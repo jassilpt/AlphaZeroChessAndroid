@@ -21,7 +21,8 @@ data class MCTSResult(
     val legalActions: IntArray,
     val pi: FloatArray,
     val thoughts: List<MoveThought>,
-    val rootValue: Float
+    val rootValue: Float,
+    val bestQ: Float = rootValue
 )
 
 object MCTS {
@@ -197,12 +198,16 @@ object MCTS {
             )
         }.sortedByDescending { it.visits }
 
+        val bestChild = rootEdges[bestIdx]
+        val bestQ = if (bestChild.visits > 0) bestChild.totalValue / bestChild.visits else rootEval.value
+
         return MCTSResult(
-            bestMove = rootEdges[bestIdx].move,
+            bestMove = bestChild.move,
             legalActions = rootActions,
             pi = pi,
             thoughts = thoughts,
-            rootValue = rootEval.value
+            rootValue = rootEval.value,
+            bestQ = bestQ
         )
     }
 }

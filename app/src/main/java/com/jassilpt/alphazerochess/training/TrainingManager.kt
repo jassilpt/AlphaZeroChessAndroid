@@ -385,6 +385,14 @@ object TrainingManager {
         }
     }
 
+    private data class PlyRecord(
+        val active: IntArray,
+        val legalActions: IntArray,
+        val pi: FloatArray,
+        val turn: Int,
+        val bestQ: Float
+    )
+
     private suspend fun playOneSelfPlayGame(
         nn: NeuralNet,
         buf: ArrayList<TrainingSample>,
@@ -400,7 +408,7 @@ object TrainingManager {
             ChessEngine.createInitialState(nn.mode)
         }
         val repMap = HashMap<Long, Int>()
-        val history = ArrayList<Triple<IntArray, IntArray, Pair<FloatArray, Int>>>(64)
+        val history = ArrayList<PlyRecord>(64)
         var winner = 0
 
         while (true) {
@@ -417,10 +425,12 @@ object TrainingManager {
             val depth = _uiState.value.mctsDepth
             val mctsRes = MCTS.search(nn, state, iterations = depth, addDirichletNoise = true)
             history.add(
-                Triple(
-                    NeuralNet.encodeSparse(state),
-                    mctsRes.legalActions,
-                    Pair(mctsRes.pi, state.turn)
+                PlyRecord(
+                    active = NeuralNet.encodeSparse(state),
+                    legalActions = mctsRes.legalActions,
+                    pi = mctsRes.pi,
+                    turn = state.turn,
+                    bestQ = mctsRes.bestQ
                 )
             )
 
@@ -446,10 +456,10 @@ object TrainingManager {
             yield()
         }
 
-        for ((active, legalAct, piAndTurn) in history) {
-            val (pi, turn) = piAndTurn
-            val z = if (winner == 0) 0f else if (winner == turn) 1f else -1f
-            val sample = TrainingSample(active, legalAct, pi, z)
+        for (rec in history) {
+            val outcomeZ = if (winner == 0) 0f else if (winner == rec.turn) 1f else -1f
+            val bootstrappedZ = (0.60f * outcomeZ + 0.40f * rec.bestQ).coerceIn(-1f, 1f)
+            val sample = TrainingSample(rec.active, rec.legalActions, rec.pi, bootstrappedZ)
             if (buf.size >= maxBuf) buf.removeAt(0)
             buf.add(sample)
             if (winner != 0) {
