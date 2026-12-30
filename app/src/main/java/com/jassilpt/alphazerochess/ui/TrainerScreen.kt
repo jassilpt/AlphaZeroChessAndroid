@@ -277,6 +277,15 @@ fun TrainerScreen(
                         fontSize = 12.sp,
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
+                    if (state.statusNote.isNotEmpty()) {
+                        Text(
+                            state.statusNote,
+                            color = Color(0xFF38BDF8),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp)
+                        )
+                    }
                 }
             }
         }

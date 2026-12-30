@@ -46,7 +46,8 @@ data class TrainerUiState(
     val emergentPieceValues: Map<Int, Float> = emptyMap(),
     val liveState: ChessState = ChessEngine.createInitialState(BoardMode.MINI_5X5),
     val liveEval: Float = 0f,
-    val showLiveBoard: Boolean = true
+    val showLiveBoard: Boolean = true,
+    val statusNote: String = ""
 )
 
 object TrainingManager {
@@ -175,13 +176,25 @@ object TrainingManager {
 
                 var vLoss = curStats.lastValLoss
                 var pLoss = curStats.lastPolLoss
-                if (buf.size >= 32) {
+                val warmupTarget = if (mode == BoardMode.STANDARD_8X8) 1000 else 400
+                val activeLr = when {
+                    nn.stepCount < 40000 -> 0.0008f
+                    nn.stepCount < 80000 -> 0.0004f
+                    else -> 0.0002f
+                }
+                val note = if (buf.size < warmupTarget) {
+                    "Warming up buffer (${buf.size}/$warmupTarget)..."
+                } else {
+                    "Training (LR=${String.format("%.4f", activeLr)})"
+                }
+
+                if (buf.size >= warmupTarget) {
                     var vSum = 0f
                     var pSum = 0f
                     val iters = 8
                     for (i in 0 until iters) {
                         val batch = samplePrioritizedBatch(buf, decBuf, 32)
-                        val loss = nn.trainBatch(batch, lr = 0.0008f)
+                        val loss = nn.trainBatch(batch, lr = activeLr)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
                     }
@@ -271,7 +284,8 @@ object TrainingManager {
                     lastPolLoss = pLoss,
                     strengthHistory = sHist,
                     lossHistory = lHist,
-                    emergentPieceValues = pvs
+                    emergentPieceValues = pvs,
+                    statusNote = note
                 )
                 _uiState.value = updated
                 onProgressUpdate?.invoke(updated)
@@ -354,9 +368,15 @@ object TrainingManager {
         val recentStrength = s.strengthHistory.takeLast(5).joinToString(" → ") { "${it.toInt()}%" }
         val recentLoss = s.lossHistory.takeLast(5).joinToString(" → ") { String.format("%.2f", it) }
 
+        val activeLr = when {
+            s.trainingSteps < 40000 -> "0.0008"
+            s.trainingSteps < 80000 -> "0.0004"
+            else -> "0.0002"
+        }
+
         return buildString {
             appendLine("📊 AlphaZero Chess Report Card")
-            appendLine("Mode: ${s.mode.shortLabel} | MCTS Depth: ${s.mctsDepth}")
+            appendLine("Mode: ${s.mode.shortLabel} | MCTS Depth: ${s.mctsDepth} | LR: $activeLr")
             appendLine("Games: ${s.totalGames} | Checkmates: ${s.decisiveGames} (${String.format("%.1f", matePct)}%)")
             appendLine("NN Steps: ${s.trainingSteps} | Buffer: ${s.bufferSize}")
             appendLine("Strength: ${s.strengthPercent.toInt()}% (Est. Elo ~${s.estimatedElo})")
