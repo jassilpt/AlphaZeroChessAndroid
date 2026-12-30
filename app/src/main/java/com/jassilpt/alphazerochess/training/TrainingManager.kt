@@ -325,6 +325,36 @@ object TrainingManager {
         return nets[mode]!!.toJsonString()
     }
 
+    fun buildTrainingReport(): String {
+        val s = _uiState.value
+        val matePct = if (s.totalGames > 0) (s.decisiveGames * 100f / s.totalGames) else 0f
+        val vLoss = s.lastValLoss?.let { String.format("%.3f", it) } ?: "—"
+        val pLoss = s.lastPolLoss?.let { String.format("%.3f", it) } ?: "—"
+        val totLoss = if (s.lastValLoss != null && s.lastPolLoss != null) {
+            String.format("%.3f", s.lastValLoss + s.lastPolLoss)
+        } else "—"
+        val pv = s.emergentPieceValues
+        fun fPv(k: Int) = String.format("%+.2f", pv[k] ?: 0f)
+        val recentStrength = s.strengthHistory.takeLast(5).joinToString(" → ") { "${it.toInt()}%" }
+        val recentLoss = s.lossHistory.takeLast(5).joinToString(" → ") { String.format("%.2f", it) }
+
+        return buildString {
+            appendLine("📊 AlphaZero Chess Report Card")
+            appendLine("Mode: ${s.mode.shortLabel} | MCTS Depth: ${s.mctsDepth}")
+            appendLine("Games: ${s.totalGames} | Checkmates: ${s.decisiveGames} (${String.format("%.1f", matePct)}%)")
+            appendLine("NN Steps: ${s.trainingSteps} | Buffer: ${s.bufferSize}")
+            appendLine("Strength: ${s.strengthPercent.toInt()}% (Est. Elo ~${s.estimatedElo})")
+            appendLine("Benchmarks:")
+            appendLine("  • vs Random: ${s.winRateVsRandom?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlRandom ?: "—"})")
+            appendLine("  • vs Greedy: ${s.winRateVsGreedy?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlGreedy ?: "—"})")
+            appendLine("  • vs Past Self: ${s.winRateVsPast?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlPast ?: "—"})")
+            appendLine("Losses: Total=$totLoss (Value=$vLoss, Policy=$pLoss)")
+            if (recentStrength.isNotEmpty()) appendLine("Strength Trend: $recentStrength")
+            if (recentLoss.isNotEmpty()) appendLine("Loss Trend: $recentLoss")
+            append("Emergent Values: Q=${fPv(5)} | R=${fPv(4)} | B=${fPv(3)} | N=${fPv(2)} | P=${fPv(1)}")
+        }
+    }
+
     fun importBrainJson(ctx: Context, json: String): Result<Unit> {
         return try {
             val mode = _uiState.value.mode
