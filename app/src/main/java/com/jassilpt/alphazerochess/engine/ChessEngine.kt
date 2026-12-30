@@ -10,7 +10,7 @@ enum class BoardMode(val size: Int, val shortLabel: String) {
     val numActions: Int get() = numSquares * numSquares
     val nnInputSize: Int get() = 12 * numSquares + (if (this == STANDARD_8X8) 4 else 0)
     val maxHalfMoves: Int get() = if (this == MINI_5X5) 50 else 100
-    val maxPlies: Int get() = if (this == MINI_5X5) 100 else 160
+    val maxPlies: Int get() = if (this == MINI_5X5) 100 else 220
 }
 
 data class ChessMove(val from: Int, val to: Int)

@@ -7,10 +7,19 @@ import com.jassilpt.alphazerochess.engine.ChessState
 import java.util.Random
 import kotlin.math.abs
 
+data class MatchStats(
+    val winRate: Float,
+    val wins: Int,
+    val draws: Int,
+    val losses: Int
+) {
+    fun shortSummary(): String = "${wins}W ${draws}D ${losses}L"
+}
+
 data class BenchmarkReport(
-    val winRateVsRandom: Float,
-    val winRateVsGreedy: Float,
-    val winRateVsPastSelf: Float?,
+    val vsRandom: MatchStats,
+    val vsGreedy: MatchStats,
+    val vsPastSelf: MatchStats?,
     val strengthPercent: Float,
     val estimatedElo: Int
 )
@@ -24,9 +33,9 @@ object Benchmarks {
     fun runFullBenchmark(
         nn: NeuralNet,
         pastCheckpoint: NeuralNet?,
-        gamesPerLevel: Int = 10
+        gamesPerLevel: Int = 8
     ): BenchmarkReport {
-        val vsRandom = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
+        val vsRandom = playMatchVsBot(nn, gamesPerLevel) { _, moves ->
             moves[rng.nextInt(moves.size)]
         }
         val vsGreedy = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
@@ -38,14 +47,13 @@ object Benchmarks {
             }
         } else null
 
-        // Strength % combines Random (40%) + Greedy (60%) for an intuitive 0-100% progress meter
-        val strength = (vsRandom * 0.40f + vsGreedy * 0.60f).coerceIn(0f, 100f)
+        val strength = (vsRandom.winRate * 0.40f + vsGreedy.winRate * 0.60f).coerceIn(0f, 100f)
         val elo = (400 + (strength / 100f) * 950).toInt()
 
         return BenchmarkReport(
-            winRateVsRandom = vsRandom,
-            winRateVsGreedy = vsGreedy,
-            winRateVsPastSelf = vsPast,
+            vsRandom = vsRandom,
+            vsGreedy = vsGreedy,
+            vsPastSelf = vsPast,
             strengthPercent = strength,
             estimatedElo = elo
         )
@@ -55,9 +63,12 @@ object Benchmarks {
         nn: NeuralNet,
         numGames: Int,
         opponentPolicy: (ChessState, List<ChessMove>) -> ChessMove
-    ): Float {
-        var score = 0f
+    ): MatchStats {
+        var wins = 0
+        var draws = 0
+        var losses = 0
         val mctsIters = if (nn.mode == BoardMode.MINI_5X5) 10 else 8
+
         for (g in 0 until numGames) {
             val aiSide = if (g % 2 == 0) 1 else -1
             var state = ChessEngine.createInitialState(nn.mode)
@@ -82,10 +93,20 @@ object Benchmarks {
                 state = ChessEngine.applyMove(state, move)
             }
 
-            if (winner == aiSide) score += 1f
-            else if (winner == 0) score += 0.5f
+            when (winner) {
+                aiSide -> wins++
+                0 -> draws++
+                else -> losses++
+            }
         }
-        return (score / numGames) * 100f
+
+        val score = wins + 0.5f * draws
+        return MatchStats(
+            winRate = (score / numGames) * 100f,
+            wins = wins,
+            draws = draws,
+            losses = losses
+        )
     }
 
     private fun greedyCaptureMove(state: ChessState, moves: List<ChessMove>): ChessMove {
@@ -109,15 +130,15 @@ object Benchmarks {
         val mode = nn.mode
         val size = mode.size
         val baseBoard = IntArray(mode.numSquares)
-        baseBoard[0] = -ChessEngine.KING // Black K at top-left
-        baseBoard[mode.numSquares - 1] = ChessEngine.KING // White K at bottom-right
+        baseBoard[0] = -ChessEngine.KING
+        baseBoard[mode.numSquares - 1] = ChessEngine.KING
         val baseState = ChessState(mode, baseBoard, turn = 1)
         val vBase = nn.evaluate(baseState, IntArray(0)).value
 
         val testSquares = if (mode == BoardMode.MINI_5X5) {
             intArrayOf(17, 13, 21, 11)
         } else {
-            intArrayOf(35, 36, 27, 44) // d4, e4, d5, e3
+            intArrayOf(35, 36, 27, 44)
         }
 
         val out = HashMap<Int, Float>()

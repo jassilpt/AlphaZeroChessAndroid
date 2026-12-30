@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -75,11 +76,14 @@ fun TrainerScreen(
                             onClick = { TrainingManager.switchMode(m) },
                             enabled = !state.isTraining,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selected) Color(0xFF6366F1) else Color(0xFF1E293B)
+                                containerColor = if (selected) Color(0xFF6366F1) else Color(0xFF1E293B),
+                                contentColor = Color.White,
+                                disabledContainerColor = if (selected) Color(0xFF4F46E5) else Color(0xFF1E293B),
+                                disabledContentColor = Color(0xFFCBD5E1)
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(m.shortLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(m.shortLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -97,12 +101,12 @@ fun TrainerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("AI Development Strength", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("AI Strength", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        "${state.strengthPercent.toInt()}% (Est. Elo ~${state.estimatedElo})",
+                        "${state.strengthPercent.toInt()}% (Elo ~${state.estimatedElo})",
                         color = Color(0xFF10B981),
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp
+                        fontSize = 14.sp
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -120,16 +124,19 @@ fun TrainerScreen(
                     StatMiniBox(
                         label = "vs Random",
                         value = state.winRateVsRandom?.let { "${it.toInt()}%" } ?: "—",
+                        sub = state.wdlRandom,
                         modifier = Modifier.weight(1f)
                     )
                     StatMiniBox(
                         label = "vs Greedy",
                         value = state.winRateVsGreedy?.let { "${it.toInt()}%" } ?: "—",
+                        sub = state.wdlGreedy,
                         modifier = Modifier.weight(1f)
                     )
                     StatMiniBox(
                         label = "vs Past Self",
                         value = state.winRateVsPast?.let { "${it.toInt()}%" } ?: "—",
+                        sub = state.wdlPast,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -156,14 +163,15 @@ fun TrainerScreen(
                         Text(
                             if (state.isTraining) "Pause Training" else "Start Background Train",
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0B0F19)
+                            color = Color(0xFF0B0F19),
+                            maxLines = 1
                         )
                     }
                     OutlinedButton(
                         onClick = { TrainingManager.runManualBenchmark(ctx) },
                         modifier = Modifier.weight(0.9f)
                     ) {
-                        Text("Benchmark", fontSize = 12.sp)
+                        Text("Benchmark", fontSize = 12.sp, color = Color.White, maxLines = 1)
                     }
                 }
 
@@ -179,19 +187,20 @@ fun TrainerScreen(
                                 contentColor = Color.White
                             )
                         ) {
-                            Text("$depth", fontSize = 12.sp)
+                            Text("$depth", fontSize = 12.sp, color = Color.White)
                         }
                     }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatMiniBox("Games", "${state.totalGames}", Modifier.weight(1f))
-                    StatMiniBox("NN Steps", "${state.trainingSteps}", Modifier.weight(1f))
+                    StatMiniBox("Games", "${state.totalGames}", "Mates: ${state.decisiveGames}", Modifier.weight(1f))
+                    StatMiniBox("NN Steps", "${state.trainingSteps}", null, Modifier.weight(1f))
                     StatMiniBox(
                         "Loss (V+P)",
                         if (state.lastValLoss != null && state.lastPolLoss != null)
                             String.format("%.2f", state.lastValLoss!! + state.lastPolLoss!!)
                         else "—",
+                        null,
                         Modifier.weight(1f)
                     )
                 }
@@ -222,7 +231,6 @@ fun TrainerScreen(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Eval bar
                         val whitePct = ((state.liveEval + 1f) / 2f).coerceIn(0.05f, 0.95f)
                         Box(
                             modifier = Modifier
@@ -243,6 +251,7 @@ fun TrainerScreen(
                         Spacer(Modifier.width(10.dp))
                         ChessBoardView(
                             state = state.liveState,
+                            showCoords = false,
                             modifier = Modifier.width(240.dp)
                         )
                     }
@@ -319,21 +328,30 @@ fun TrainerScreen(
             shape = RoundedCornerShape(12.dp)
         ) {
             Row(
-                modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                modifier = Modifier.padding(12.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(onClick = onExportJson, modifier = Modifier.weight(1f)) {
-                    Text("Export JSON", fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = onExportJson,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Export JSON", fontSize = 12.sp, color = Color.White, maxLines = 1)
                 }
-                OutlinedButton(onClick = onImportJson, modifier = Modifier.weight(1f)) {
-                    Text("Import JSON", fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = onImportJson,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Import JSON", fontSize = 12.sp, color = Color.White, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { TrainingManager.resetBrain(ctx) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF43F5E)),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.8f)
                 ) {
-                    Text("Reset", fontSize = 12.sp)
+                    Text("Reset", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -341,7 +359,7 @@ fun TrainerScreen(
 }
 
 @Composable
-private fun StatMiniBox(label: String, value: String, modifier: Modifier = Modifier) {
+private fun StatMiniBox(label: String, value: String, sub: String? = null, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -350,8 +368,11 @@ private fun StatMiniBox(label: String, value: String, modifier: Modifier = Modif
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(label, color = Color(0xFF94A3B8), fontSize = 11.sp)
-        Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Text(label, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+        Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+        if (!sub.isNullOrEmpty()) {
+            Text(sub, color = Color(0xFF64748B), fontSize = 10.sp, maxLines = 1)
+        }
     }
 }
 

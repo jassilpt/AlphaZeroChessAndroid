@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jassilpt.alphazerochess.ai.MCTS
@@ -55,6 +56,7 @@ fun PlayScreen() {
     val scope = rememberCoroutineScope()
 
     var humanSide by remember { mutableIntStateOf(1) }
+    var flipped by remember { mutableStateOf(false) }
     var playState by remember(mode) { mutableStateOf(ChessEngine.createInitialState(mode)) }
     val history = remember(mode) { mutableStateListOf<ChessState>() }
     var selectedSq by remember(mode) { mutableIntStateOf(-1) }
@@ -69,7 +71,7 @@ fun PlayScreen() {
     }
 
     fun triggerAi() {
-        if (aiThinking || gameResult != null || playState.turn == humanSide) return
+        if (aiThinking || gameResult != null) return
         aiThinking = true
         scope.launch {
             val res = withContext(Dispatchers.Default) {
@@ -96,132 +98,153 @@ fun PlayScreen() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Top Status + Horizontal Eval Bar (just like reference screenshot)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val statusText = when {
+                gameResult != null -> gameResult.reason
+                aiThinking -> "Mini-AlphaZero thinking ($aiDepth sims)..."
+                playState.turn == humanSide -> "Your turn (${if (humanSide == 1) "White" else "Black"})"
+                else -> "AI turn..."
+            }
+            Text(
+                text = statusText,
+                color = Color(0xFF10B981),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { flipped = !flipped },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text("⇅ Flip", fontSize = 12.sp, color = Color.White)
+            }
+        }
+
+        // Horizontal Evaluation Bar
+        val whitePct = ((evalWhite + 1f) / 2f).coerceIn(0.05f, 0.95f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF1E293B))
+                .border(1.dp, Color(0xFF334155), RoundedCornerShape(4.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(whitePct)
+                    .background(Color.White)
+            )
+        }
+
+        // Full-Width Large Chessboard
+        ChessBoardView(
+            state = playState,
+            flipped = flipped,
+            selectedSq = selectedSq,
+            legalMoves = legalMoves,
+            onSquareClick = { sq ->
+                if (!aiThinking && gameResult == null && playState.turn == humanSide) {
+                    val move = if (selectedSq >= 0) {
+                        legalMoves.find { it.from == selectedSq && it.to == sq }
+                    } else null
+                    if (move != null) {
+                        history.add(playState)
+                        playState = ChessEngine.applyMove(playState, move)
+                        selectedSq = -1
+                    } else if (playState.board[sq] * humanSide > 0) {
+                        selectedSq = sq
+                    } else {
+                        selectedSq = -1
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // Action Buttons Row (like AI Move / Side / Undo / Reset)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Button(
+                onClick = { triggerAi() },
+                enabled = !aiThinking && gameResult == null,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("AI Move", fontSize = 12.sp, maxLines = 1, color = Color.White)
+            }
+            Button(
+                onClick = {
+                    humanSide = if (humanSide == 1) -1 else 1
+                    flipped = (humanSide == -1)
+                    playState = ChessEngine.createInitialState(mode)
+                    history.clear()
+                    selectedSq = -1
+                    thoughts = emptyList()
+                    evalWhite = 0f
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (humanSide == 1) "As White" else "As Black", fontSize = 12.sp, maxLines = 1, color = Color.White)
+            }
+            Button(
+                onClick = {
+                    if (!aiThinking && history.isNotEmpty()) {
+                        while (history.isNotEmpty()) {
+                            playState = history.removeAt(history.lastIndex)
+                            if (playState.turn == humanSide) break
+                        }
+                        selectedSq = -1
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Undo", fontSize = 12.sp, maxLines = 1, color = Color.White)
+            }
+            Button(
+                onClick = {
+                    playState = ChessEngine.createInitialState(mode)
+                    history.clear()
+                    selectedSq = -1
+                    thoughts = emptyList()
+                    evalWhite = 0f
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Reset", fontSize = 12.sp, maxLines = 1, color = Color.White)
+            }
+        }
+
+        // AI MCTS Depth
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(10.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            humanSide = if (humanSide == 1) -1 else 1
-                            playState = ChessEngine.createInitialState(mode)
-                            history.clear()
-                            selectedSq = -1
-                            thoughts = emptyList()
-                            evalWhite = 0f
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (humanSide == 1) "Play: White" else "Play: Black", fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = {
-                            playState = ChessEngine.createInitialState(mode)
-                            history.clear()
-                            selectedSq = -1
-                            thoughts = emptyList()
-                            evalWhite = 0f
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1)),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("New Game", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (!aiThinking && history.isNotEmpty()) {
-                                while (history.isNotEmpty()) {
-                                    playState = history.removeAt(history.lastIndex)
-                                    if (playState.turn == humanSide) break
-                                }
-                                selectedSq = -1
-                            }
-                        },
-                        modifier = Modifier.weight(0.8f)
-                    ) {
-                        Text("Undo", fontSize = 12.sp)
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                val statusText = when {
-                    gameResult != null -> gameResult.reason
-                    aiThinking -> "Mini-AlphaZero is thinking ($aiDepth sims)..."
-                    playState.turn == humanSide -> "Your turn (${if (humanSide == 1) "White" else "Black"})"
-                    else -> "AI turn..."
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0B0F19))
-                        .padding(10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(statusText, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val whitePct = ((evalWhite + 1f) / 2f).coerceIn(0.05f, 0.95f)
-                    Box(
-                        modifier = Modifier
-                            .width(16.dp)
-                            .height(260.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF1E293B))
-                            .border(1.dp, Color(0xFF27324D), RoundedCornerShape(6.dp)),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(whitePct)
-                                .background(Color.White)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    ChessBoardView(
-                        state = playState,
-                        flipped = (humanSide == -1),
-                        selectedSq = selectedSq,
-                        legalMoves = legalMoves,
-                        onSquareClick = { sq ->
-                            if (!aiThinking && gameResult == null && playState.turn == humanSide) {
-                                val move = if (selectedSq >= 0) {
-                                    legalMoves.find { it.from == selectedSq && it.to == sq }
-                                } else null
-                                if (move != null) {
-                                    history.add(playState)
-                                    playState = ChessEngine.applyMove(playState, move)
-                                    selectedSq = -1
-                                } else if (playState.board[sq] * humanSide > 0) {
-                                    selectedSq = sq
-                                } else {
-                                    selectedSq = -1
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
+            Column(modifier = Modifier.padding(10.dp)) {
                 Text("AI MCTS Depth: $aiDepth sims", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(10, 25, 50, 100).forEach { d ->
                         val active = aiDepth == d
@@ -233,7 +256,7 @@ fun PlayScreen() {
                                 contentColor = Color.White
                             )
                         ) {
-                            Text("$d", fontSize = 12.sp)
+                            Text("$d", fontSize = 12.sp, color = Color.White)
                         }
                     }
                 }
@@ -243,9 +266,9 @@ fun PlayScreen() {
         // Live MCTS Thought Panel
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(10.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Text("Live MCTS Thought Panel", color = Color.White, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 if (thoughts.isEmpty()) {

@@ -28,6 +28,7 @@ data class TrainerUiState(
     val isTraining: Boolean = false,
     val mctsDepth: Int = 25,
     val totalGames: Int = 0,
+    val decisiveGames: Int = 0,
     val trainingSteps: Int = 0,
     val bufferSize: Int = 0,
     val strengthPercent: Float = 0f,
@@ -35,6 +36,9 @@ data class TrainerUiState(
     val winRateVsRandom: Float? = null,
     val winRateVsGreedy: Float? = null,
     val winRateVsPast: Float? = null,
+    val wdlRandom: String? = null,
+    val wdlGreedy: String? = null,
+    val wdlPast: String? = null,
     val lastValLoss: Float? = null,
     val lastPolLoss: Float? = null,
     val strengthHistory: List<Float> = emptyList(),
@@ -55,6 +59,11 @@ object TrainingManager {
         BoardMode.STANDARD_8X8 to NeuralNet(BoardMode.STANDARD_8X8)
     )
     private val buffers = mapOf(
+        BoardMode.MINI_5X5 to ArrayList<TrainingSample>(),
+        BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>()
+    )
+    // Separate prioritized buffer for decisive (checkmate) games so draws don't drown out +1/-1 signals
+    private val decisiveBuffers = mapOf(
         BoardMode.MINI_5X5 to ArrayList<TrainingSample>(),
         BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>()
     )
@@ -99,6 +108,7 @@ object TrainingManager {
         _uiState.value = _uiState.value.copy(
             mode = mode,
             totalGames = stats.totalGames,
+            decisiveGames = stats.decisiveGames,
             trainingSteps = nn.stepCount,
             bufferSize = buf.size,
             strengthPercent = stats.strengthPercent,
@@ -106,6 +116,9 @@ object TrainingManager {
             winRateVsRandom = stats.winRateVsRandom,
             winRateVsGreedy = stats.winRateVsGreedy,
             winRateVsPast = stats.winRateVsPast,
+            wdlRandom = stats.wdlRandom,
+            wdlGreedy = stats.wdlGreedy,
+            wdlPast = stats.wdlPast,
             lastValLoss = stats.lastValLoss,
             lastPolLoss = stats.lastPolLoss,
             strengthHistory = stats.strengthHistory,
@@ -123,7 +136,9 @@ object TrainingManager {
         val mode = _uiState.value.mode
         val nn = nets[mode]!!
         val buf = buffers[mode]!!
+        val decBuf = decisiveBuffers[mode]!!
         val maxBuf = if (mode == BoardMode.MINI_5X5) 8000 else 15000
+        val maxDecBuf = if (mode == BoardMode.MINI_5X5) 4000 else 8000
 
         if (pastCheckpoints[mode] == null && nn.stepCount > 0) {
             pastCheckpoints[mode] = nn.cloneForInference()
@@ -133,8 +148,7 @@ object TrainingManager {
 
         trainingJob = scope.launch {
             while (isActive) {
-                val depth = _uiState.value.mctsDepth
-                playOneSelfPlayGame(nn, buf, maxBuf) { state, whiteEval ->
+                val winner = playOneSelfPlayGame(nn, buf, decBuf, maxBuf, maxDecBuf) { state, whiteEval ->
                     if (_uiState.value.showLiveBoard) {
                         _uiState.value = _uiState.value.copy(
                             liveState = state,
@@ -145,15 +159,16 @@ object TrainingManager {
 
                 var curStats = persistedStats[mode] ?: PersistedStats()
                 val newTotalGames = curStats.totalGames + 1
+                val newDecisiveGames = curStats.decisiveGames + (if (winner != 0) 1 else 0)
 
                 var vLoss = curStats.lastValLoss
                 var pLoss = curStats.lastPolLoss
                 if (buf.size >= 32) {
                     var vSum = 0f
                     var pSum = 0f
-                    val iters = 2
+                    val iters = 4
                     for (i in 0 until iters) {
-                        val batch = sampleBatch(buf, 32)
+                        val batch = samplePrioritizedBatch(buf, decBuf, 32)
                         val loss = nn.trainBatch(batch, lr = 0.0015f)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
@@ -168,6 +183,9 @@ object TrainingManager {
                 var wrRand = curStats.winRateVsRandom
                 var wrGreedy = curStats.winRateVsGreedy
                 var wrPast = curStats.winRateVsPast
+                var wdlRand = curStats.wdlRandom
+                var wdlGreedy = curStats.wdlGreedy
+                var wdlPast = curStats.wdlPast
                 val sHist = curStats.strengthHistory.toMutableList()
                 val lHist = curStats.lossHistory.toMutableList()
 
@@ -175,9 +193,12 @@ object TrainingManager {
                     val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 8)
                     strength = report.strengthPercent
                     elo = report.estimatedElo
-                    wrRand = report.winRateVsRandom
-                    wrGreedy = report.winRateVsGreedy
-                    wrPast = report.winRateVsPastSelf
+                    wrRand = report.vsRandom.winRate
+                    wrGreedy = report.vsGreedy.winRate
+                    wrPast = report.vsPastSelf?.winRate
+                    wdlRand = report.vsRandom.shortSummary()
+                    wdlGreedy = report.vsGreedy.shortSummary()
+                    wdlPast = report.vsPastSelf?.shortSummary()
                     sHist.add(strength)
                     if (sHist.size > 100) sHist.removeAt(0)
                     if (vLoss != null && pLoss != null) {
@@ -192,11 +213,15 @@ object TrainingManager {
 
                 curStats = PersistedStats(
                     totalGames = newTotalGames,
+                    decisiveGames = newDecisiveGames,
                     strengthPercent = strength,
                     estimatedElo = elo,
                     winRateVsRandom = wrRand,
                     winRateVsGreedy = wrGreedy,
                     winRateVsPast = wrPast,
+                    wdlRandom = wdlRand,
+                    wdlGreedy = wdlGreedy,
+                    wdlPast = wdlPast,
                     lastValLoss = vLoss,
                     lastPolLoss = pLoss,
                     strengthHistory = sHist,
@@ -216,6 +241,7 @@ object TrainingManager {
 
                 val updated = _uiState.value.copy(
                     totalGames = newTotalGames,
+                    decisiveGames = newDecisiveGames,
                     trainingSteps = nn.stepCount,
                     bufferSize = buf.size,
                     strengthPercent = strength,
@@ -223,6 +249,9 @@ object TrainingManager {
                     winRateVsRandom = wrRand,
                     winRateVsGreedy = wrGreedy,
                     winRateVsPast = wrPast,
+                    wdlRandom = wdlRand,
+                    wdlGreedy = wdlGreedy,
+                    wdlPast = wdlPast,
                     lastValLoss = vLoss,
                     lastPolLoss = pLoss,
                     strengthHistory = sHist,
@@ -255,9 +284,12 @@ object TrainingManager {
             val updatedStats = cur.copy(
                 strengthPercent = report.strengthPercent,
                 estimatedElo = report.estimatedElo,
-                winRateVsRandom = report.winRateVsRandom,
-                winRateVsGreedy = report.winRateVsGreedy,
-                winRateVsPast = report.winRateVsPastSelf,
+                winRateVsRandom = report.vsRandom.winRate,
+                winRateVsGreedy = report.vsGreedy.winRate,
+                winRateVsPast = report.vsPastSelf?.winRate,
+                wdlRandom = report.vsRandom.shortSummary(),
+                wdlGreedy = report.vsGreedy.shortSummary(),
+                wdlPast = report.vsPastSelf?.shortSummary(),
                 strengthHistory = sHist
             )
             persistedStats[mode] = updatedStats
@@ -268,6 +300,9 @@ object TrainingManager {
                 winRateVsRandom = updatedStats.winRateVsRandom,
                 winRateVsGreedy = updatedStats.winRateVsGreedy,
                 winRateVsPast = updatedStats.winRateVsPast,
+                wdlRandom = updatedStats.wdlRandom,
+                wdlGreedy = updatedStats.wdlGreedy,
+                wdlPast = updatedStats.wdlPast,
                 strengthHistory = updatedStats.strengthHistory
             )
         }
@@ -278,6 +313,7 @@ object TrainingManager {
         val mode = _uiState.value.mode
         nets[mode]!!.reset()
         buffers[mode]!!.clear()
+        decisiveBuffers[mode]!!.clear()
         pastCheckpoints[mode] = null
         persistedStats[mode] = PersistedStats()
         BrainStorage.clearBrain(ctx.applicationContext, mode)
@@ -306,9 +342,11 @@ object TrainingManager {
     private suspend fun playOneSelfPlayGame(
         nn: NeuralNet,
         buf: ArrayList<TrainingSample>,
+        decBuf: ArrayList<TrainingSample>,
         maxBuf: Int,
+        maxDecBuf: Int,
         onMove: (ChessState, Float) -> Unit
-    ) {
+    ): Int {
         var state = ChessEngine.createInitialState(nn.mode)
         val repMap = HashMap<Long, Int>()
         val history = ArrayList<Triple<IntArray, IntArray, Pair<FloatArray, Int>>>(64)
@@ -336,7 +374,7 @@ object TrainingManager {
             )
 
             val chosenMove: ChessMove = if (state.ply < 10) {
-                var r = rng.nextFloat()
+                val r = rng.nextFloat()
                 var cum = 0f
                 var picked = legal.last()
                 for (i in mctsRes.pi.indices) {
@@ -354,22 +392,35 @@ object TrainingManager {
             val whiteEval = if (state.turn == 1) mctsRes.rootValue else -mctsRes.rootValue
             state = ChessEngine.applyMove(state, chosenMove)
             onMove(state, whiteEval)
-            kotlinx.coroutines.yield()
+            yield()
         }
 
         for ((active, legalAct, piAndTurn) in history) {
             val (pi, turn) = piAndTurn
             val z = if (winner == 0) 0f else if (winner == turn) 1f else -1f
+            val sample = TrainingSample(active, legalAct, pi, z)
             if (buf.size >= maxBuf) buf.removeAt(0)
-            buf.add(TrainingSample(active, legalAct, pi, z))
+            buf.add(sample)
+            if (winner != 0) {
+                if (decBuf.size >= maxDecBuf) decBuf.removeAt(0)
+                decBuf.add(sample)
+            }
         }
+        return winner
     }
 
-    private fun sampleBatch(buf: List<TrainingSample>, size: Int): List<TrainingSample> {
+    private fun samplePrioritizedBatch(
+        buf: List<TrainingSample>,
+        decBuf: List<TrainingSample>,
+        size: Int
+    ): List<TrainingSample> {
         val out = ArrayList<TrainingSample>(size)
-        val n = buf.size
-        for (i in 0 until size) {
-            out.add(buf[rng.nextInt(n)])
+        val decCount = if (decBuf.isNotEmpty()) size / 2 else 0
+        for (i in 0 until decCount) {
+            out.add(decBuf[rng.nextInt(decBuf.size)])
+        }
+        for (i in decCount until size) {
+            out.add(buf[rng.nextInt(buf.size)])
         }
         return out
     }
