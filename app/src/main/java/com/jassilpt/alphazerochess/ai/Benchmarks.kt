@@ -132,8 +132,6 @@ object Benchmarks {
         val baseBoard = IntArray(mode.numSquares)
         baseBoard[0] = -ChessEngine.KING
         baseBoard[mode.numSquares - 1] = ChessEngine.KING
-        val baseState = ChessState(mode, baseBoard, turn = 1)
-        val vBase = nn.evaluate(baseState, IntArray(0)).value
 
         val testSquares = if (mode == BoardMode.MINI_5X5) {
             intArrayOf(17, 13, 21, 11)
@@ -146,11 +144,14 @@ object Benchmarks {
             var sum = 0f
             var count = 0
             for (sq in testSquares) {
-                val b = baseBoard.copyOf()
-                b[sq] = piece
-                if (!ChessEngine.isInCheck(b, size, -1)) {
-                    val ev = nn.evaluate(ChessState(mode, b, turn = 1), IntArray(0)).value
-                    sum += (ev - vBase)
+                val bUs = baseBoard.copyOf()
+                bUs[sq] = piece
+                val bThem = baseBoard.copyOf()
+                bThem[sq] = -piece
+                if (!ChessEngine.isInCheck(bUs, size, -1) && !ChessEngine.isInCheck(bThem, size, 1)) {
+                    val vUs = nn.evaluate(ChessState(mode, bUs, turn = 1), IntArray(0)).value
+                    val vThem = nn.evaluate(ChessState(mode, bThem, turn = 1), IntArray(0)).value
+                    sum += (vUs - vThem) * 0.5f
                     count++
                 }
             }

@@ -257,7 +257,7 @@ class NeuralNet(val mode: BoardMode) {
             val vErr = vPred - z
             totalVLoss += vErr * vErr
 
-            val dvLogit = (4f * vErr * (1f - vPred * vPred)) / bs
+            val dvLogit = (2f * vErr * (1f - vPred * vPred)) / bs
             gbv2[0] += dvLogit
             dvh.fill(0f)
             for (j in 0 until valDim) {
