@@ -178,10 +178,10 @@ object TrainingManager {
                 if (buf.size >= 32) {
                     var vSum = 0f
                     var pSum = 0f
-                    val iters = 4
+                    val iters = 8
                     for (i in 0 until iters) {
                         val batch = samplePrioritizedBatch(buf, decBuf, 32)
-                        val loss = nn.trainBatch(batch, lr = 0.0015f)
+                        val loss = nn.trainBatch(batch, lr = 0.002f)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
                     }

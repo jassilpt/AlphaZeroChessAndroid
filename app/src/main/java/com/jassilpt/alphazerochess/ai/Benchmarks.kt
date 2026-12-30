@@ -43,7 +43,7 @@ object Benchmarks {
         }
         val vsPast = if (pastCheckpoint != null) {
             playMatchVsBot(nn, gamesPerLevel) { state, _ ->
-                MCTS.search(pastCheckpoint, state, iterations = 8, addDirichletNoise = false).bestMove!!
+                MCTS.search(pastCheckpoint, state, iterations = 20, addDirichletNoise = false).bestMove!!
             }
         } else null
 
@@ -67,7 +67,7 @@ object Benchmarks {
         var wins = 0
         var draws = 0
         var losses = 0
-        val mctsIters = if (nn.mode == BoardMode.MINI_5X5) 10 else 8
+        val mctsIters = if (nn.mode == BoardMode.MINI_5X5) 16 else 25
 
         for (g in 0 until numGames) {
             val aiSide = if (g % 2 == 0) 1 else -1
