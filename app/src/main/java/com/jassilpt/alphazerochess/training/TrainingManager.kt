@@ -434,7 +434,8 @@ object TrainingManager {
                 )
             )
 
-            val chosenMove: ChessMove = if (state.ply < 10) {
+            val tempPlies = if (nn.mode == BoardMode.STANDARD_8X8) 26 else 12
+            val chosenMove: ChessMove = if (state.ply < tempPlies) {
                 val r = rng.nextFloat()
                 var cum = 0f
                 var picked = legal.last()
@@ -457,7 +458,7 @@ object TrainingManager {
         }
 
         for (rec in history) {
-            val outcomeZ = if (winner == 0) 0f else if (winner == rec.turn) 1f else -1f
+            val outcomeZ = if (winner == 0) -0.15f else if (winner == rec.turn) 1f else -1f
             val bootstrappedZ = (0.60f * outcomeZ + 0.40f * rec.bestQ).coerceIn(-1f, 1f)
             val sample = TrainingSample(rec.active, rec.legalActions, rec.pi, bootstrappedZ)
             if (buf.size >= maxBuf) buf.removeAt(0)
@@ -476,7 +477,11 @@ object TrainingManager {
         size: Int
     ): List<TrainingSample> {
         val out = ArrayList<TrainingSample>(size)
-        val decCount = if (decBuf.isNotEmpty()) size / 5 else 0
+        val decCount = when {
+            decBuf.size >= 24 -> (size * 3) / 4 // 75% decisive (24 of 32)
+            decBuf.isNotEmpty() -> size / 2
+            else -> 0
+        }
         for (i in 0 until decCount) {
             out.add(decBuf[rng.nextInt(decBuf.size)])
         }

@@ -153,7 +153,7 @@ object MCTS {
                 val res = ChessEngine.getGameResult(cur.state, repetitionCount = 1, legalMovesOpt = legal)
                 if (res != null) {
                     cur.isTerminal = true
-                    cur.terminalValue = (res.outcome * cur.state.turn).toFloat()
+                    cur.terminalValue = if (res.outcome == 0) -0.10f else (res.outcome * cur.state.turn).toFloat()
                     cur.terminalValue
                 } else {
                     val actions = IntArray(legal.size) {
