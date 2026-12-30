@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +50,14 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 var selectedTab by remember { mutableIntStateOf(0) }
+
+                BackHandler {
+                    if (selectedTab == 1) {
+                        selectedTab = 0
+                    } else {
+                        moveTaskToBack(true)
+                    }
+                }
 
                 val notifLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
