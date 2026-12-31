@@ -19,6 +19,7 @@ data class MatchStats(
 data class BenchmarkReport(
     val vsRandom: MatchStats,
     val vsGreedy: MatchStats,
+    val vsTactical: MatchStats,
     val vsPastSelf: MatchStats?,
     val strengthPercent: Float,
     val estimatedElo: Int
@@ -27,13 +28,13 @@ data class BenchmarkReport(
 object Benchmarks {
     private val rng = Random()
 
-    // Used ONLY by the Level-2 Greedy Test Bot (never used in NN or MCTS training)
-    private val TEST_BOT_PIECE_VALUES = intArrayOf(0, 1, 3, 3, 5, 9, 100)
+    // Used ONLY by Level-2 Greedy & Level-3 Tactical Test Bots (never used in NN or MCTS training)
+    private val TEST_BOT_PIECE_VALUES = intArrayOf(0, 100, 310, 330, 500, 900, 10000)
 
     fun runFullBenchmark(
         nn: NeuralNet,
         pastCheckpoint: NeuralNet?,
-        gamesPerLevel: Int = 8
+        gamesPerLevel: Int = 6
     ): BenchmarkReport {
         val vsRandom = playMatchVsBot(nn, gamesPerLevel) { _, moves ->
             moves[rng.nextInt(moves.size)]
@@ -41,18 +42,23 @@ object Benchmarks {
         val vsGreedy = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
             greedyCaptureMove(state, moves)
         }
+        val vsTactical = playMatchVsBot(nn, gamesPerLevel) { state, moves ->
+            tactical2PlyMove(state, moves)
+        }
         val vsPast = if (pastCheckpoint != null) {
             playMatchVsBot(nn, gamesPerLevel) { state, _ ->
                 MCTS.search(pastCheckpoint, state, iterations = 20, addDirichletNoise = false).bestMove!!
             }
         } else null
 
-        val strength = (vsRandom.winRate * 0.40f + vsGreedy.winRate * 0.60f).coerceIn(0f, 100f)
-        val elo = (400 + (strength / 100f) * 950).toInt()
+        val strength = (vsRandom.winRate * 0.20f + vsGreedy.winRate * 0.35f + vsTactical.winRate * 0.45f)
+            .coerceIn(0f, 100f)
+        val elo = (400 + (strength / 100f) * 1150).toInt() // Scales from 400 up to 1550
 
         return BenchmarkReport(
             vsRandom = vsRandom,
             vsGreedy = vsGreedy,
+            vsTactical = vsTactical,
             vsPastSelf = vsPast,
             strengthPercent = strength,
             estimatedElo = elo
@@ -124,6 +130,77 @@ object Benchmarks {
             }
         }
         return bestMoves[rng.nextInt(bestMoves.size)]
+    }
+
+    // Level-3 Tactical Bot: 2-Ply Alpha-Beta Search with MVV-LVA move ordering
+    private fun tactical2PlyMove(state: ChessState, moves: List<ChessMove>): ChessMove {
+        val botSide = state.turn
+        val ordered = moves.sortedByDescending { m ->
+            val victim = abs(state.board[m.to])
+            if (victim in 1..6) TEST_BOT_PIECE_VALUES[victim] else 0
+        }
+
+        var alpha = -999999
+        val beta = 999999
+        var bestScore = -999999
+        val bestMoves = ArrayList<ChessMove>()
+
+        for (m in ordered) {
+            val s1 = ChessEngine.applyMove(state, m)
+            val oppMoves = ChessEngine.generateLegalMoves(s1)
+            val res1 = ChessEngine.getGameResult(s1, 1, oppMoves)
+            val score: Int = if (res1 != null) {
+                when (res1.outcome) {
+                    botSide -> 50000 - s1.ply
+                    0 -> 0
+                    else -> -50000 + s1.ply
+                }
+            } else {
+                // Reply ply (opponent minimizes bot's score)
+                val oppOrdered = oppMoves.sortedByDescending { om ->
+                    val victim = abs(s1.board[om.to])
+                    if (victim in 1..6) TEST_BOT_PIECE_VALUES[victim] else 0
+                }
+                var minOpp = 999999
+                for (om in oppOrdered) {
+                    val s2 = ChessEngine.applyMove(s1, om)
+                    val ev = evalMaterialAndCenter(s2, botSide)
+                    if (ev < minOpp) minOpp = ev
+                    if (minOpp <= alpha) break // Alpha-beta cutoff
+                }
+                minOpp
+            }
+
+            if (score > bestScore) {
+                bestScore = score
+                bestMoves.clear()
+                bestMoves.add(m)
+            } else if (score == bestScore) {
+                bestMoves.add(m)
+            }
+            if (bestScore > alpha) alpha = bestScore
+        }
+        return bestMoves[rng.nextInt(bestMoves.size)]
+    }
+
+    private fun evalMaterialAndCenter(state: ChessState, forSide: Int): Int {
+        val board = state.board
+        val size = state.mode.size
+        val center = (size - 1) / 2.0f
+        var score = 0
+        for (sq in board.indices) {
+            val p = board[sq]
+            if (p == 0) continue
+            val type = abs(p)
+            val mat = if (type in 1..6) TEST_BOT_PIECE_VALUES[type] else 0
+            val r = sq / size
+            val c = sq % size
+            val dist = abs(r - center) + abs(c - center)
+            val posBonus = if (type != ChessEngine.KING) ((size - dist) * 4f).toInt() else 0
+            val total = mat + posBonus
+            if (p * forSide > 0) score += total else score -= total
+        }
+        return score
     }
 
     fun probeEmergentPieceValues(nn: NeuralNet): Map<Int, Float> {

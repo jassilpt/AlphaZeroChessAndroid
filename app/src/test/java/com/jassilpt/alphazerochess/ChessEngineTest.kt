@@ -33,4 +33,11 @@ class ChessEngineTest {
             assertTrue(res.thoughts.isNotEmpty())
         }
     }
+
+    @Test
+    fun benchmarkRunsCleanly() {
+        val nn5 = NeuralNet(BoardMode.MINI_5X5)
+        val report5 = com.jassilpt.alphazerochess.ai.Benchmarks.runFullBenchmark(nn5, null, gamesPerLevel = 2)
+        assertTrue(report5.estimatedElo in 400..1550)
+    }
 }

@@ -18,9 +18,11 @@ data class PersistedStats(
     val estimatedElo: Int = 400,
     val winRateVsRandom: Float? = null,
     val winRateVsGreedy: Float? = null,
+    val winRateVsTactical: Float? = null,
     val winRateVsPast: Float? = null,
     val wdlRandom: String? = null,
     val wdlGreedy: String? = null,
+    val wdlTactical: String? = null,
     val wdlPast: String? = null,
     val lastValLoss: Float? = null,
     val lastPolLoss: Float? = null,
@@ -48,9 +50,11 @@ object BrainStorage {
                 put("estimatedElo", stats.estimatedElo)
                 if (stats.winRateVsRandom != null) put("winRateVsRandom", stats.winRateVsRandom.toDouble())
                 if (stats.winRateVsGreedy != null) put("winRateVsGreedy", stats.winRateVsGreedy.toDouble())
+                if (stats.winRateVsTactical != null) put("winRateVsTactical", stats.winRateVsTactical.toDouble())
                 if (stats.winRateVsPast != null) put("winRateVsPast", stats.winRateVsPast.toDouble())
                 if (stats.wdlRandom != null) put("wdlRandom", stats.wdlRandom)
                 if (stats.wdlGreedy != null) put("wdlGreedy", stats.wdlGreedy)
+                if (stats.wdlTactical != null) put("wdlTactical", stats.wdlTactical)
                 if (stats.wdlPast != null) put("wdlPast", stats.wdlPast)
                 if (stats.lastValLoss != null) put("lastValLoss", stats.lastValLoss.toDouble())
                 if (stats.lastPolLoss != null) put("lastPolLoss", stats.lastPolLoss.toDouble())
@@ -93,9 +97,11 @@ object BrainStorage {
                     estimatedElo = obj.optInt("estimatedElo", 400),
                     winRateVsRandom = if (obj.has("winRateVsRandom")) obj.getDouble("winRateVsRandom").toFloat() else null,
                     winRateVsGreedy = if (obj.has("winRateVsGreedy")) obj.getDouble("winRateVsGreedy").toFloat() else null,
+                    winRateVsTactical = if (obj.has("winRateVsTactical")) obj.getDouble("winRateVsTactical").toFloat() else null,
                     winRateVsPast = if (obj.has("winRateVsPast")) obj.getDouble("winRateVsPast").toFloat() else null,
                     wdlRandom = if (obj.has("wdlRandom")) obj.getString("wdlRandom") else null,
                     wdlGreedy = if (obj.has("wdlGreedy")) obj.getString("wdlGreedy") else null,
+                    wdlTactical = if (obj.has("wdlTactical")) obj.getString("wdlTactical") else null,
                     wdlPast = if (obj.has("wdlPast")) obj.getString("wdlPast") else null,
                     lastValLoss = if (obj.has("lastValLoss")) obj.getDouble("lastValLoss").toFloat() else null,
                     lastPolLoss = if (obj.has("lastPolLoss")) obj.getDouble("lastPolLoss").toFloat() else null,

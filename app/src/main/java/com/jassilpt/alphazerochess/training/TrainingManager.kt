@@ -35,9 +35,11 @@ data class TrainerUiState(
     val estimatedElo: Int = 400,
     val winRateVsRandom: Float? = null,
     val winRateVsGreedy: Float? = null,
+    val winRateVsTactical: Float? = null,
     val winRateVsPast: Float? = null,
     val wdlRandom: String? = null,
     val wdlGreedy: String? = null,
+    val wdlTactical: String? = null,
     val wdlPast: String? = null,
     val lastValLoss: Float? = null,
     val lastPolLoss: Float? = null,
@@ -128,9 +130,11 @@ object TrainingManager {
             estimatedElo = stats.estimatedElo,
             winRateVsRandom = stats.winRateVsRandom,
             winRateVsGreedy = stats.winRateVsGreedy,
+            winRateVsTactical = stats.winRateVsTactical,
             winRateVsPast = stats.winRateVsPast,
             wdlRandom = stats.wdlRandom,
             wdlGreedy = stats.wdlGreedy,
+            wdlTactical = stats.wdlTactical,
             wdlPast = stats.wdlPast,
             lastValLoss = stats.lastValLoss,
             lastPolLoss = stats.lastPolLoss,
@@ -207,22 +211,26 @@ object TrainingManager {
                 var elo = curStats.estimatedElo
                 var wrRand = curStats.winRateVsRandom
                 var wrGreedy = curStats.winRateVsGreedy
+                var wrTact = curStats.winRateVsTactical
                 var wrPast = curStats.winRateVsPast
                 var wdlRand = curStats.wdlRandom
                 var wdlGreedy = curStats.wdlGreedy
+                var wdlTact = curStats.wdlTactical
                 var wdlPast = curStats.wdlPast
                 val sHist = curStats.strengthHistory.toMutableList()
                 val lHist = curStats.lossHistory.toMutableList()
 
                 if (newTotalGames % benchmarkEvery == 0) {
-                    val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 8)
+                    val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 6)
                     strength = report.strengthPercent
                     elo = report.estimatedElo
                     wrRand = report.vsRandom.winRate
                     wrGreedy = report.vsGreedy.winRate
+                    wrTact = report.vsTactical.winRate
                     wrPast = report.vsPastSelf?.winRate
                     wdlRand = report.vsRandom.shortSummary()
                     wdlGreedy = report.vsGreedy.shortSummary()
+                    wdlTact = report.vsTactical.shortSummary()
                     wdlPast = report.vsPastSelf?.shortSummary()
                     sHist.add(strength)
                     if (sHist.size > 100) sHist.removeAt(0)
@@ -243,9 +251,11 @@ object TrainingManager {
                     estimatedElo = elo,
                     winRateVsRandom = wrRand,
                     winRateVsGreedy = wrGreedy,
+                    winRateVsTactical = wrTact,
                     winRateVsPast = wrPast,
                     wdlRandom = wdlRand,
                     wdlGreedy = wdlGreedy,
+                    wdlTactical = wdlTact,
                     wdlPast = wdlPast,
                     lastValLoss = vLoss,
                     lastPolLoss = pLoss,
@@ -276,9 +286,11 @@ object TrainingManager {
                     estimatedElo = elo,
                     winRateVsRandom = wrRand,
                     winRateVsGreedy = wrGreedy,
+                    winRateVsTactical = wrTact,
                     winRateVsPast = wrPast,
                     wdlRandom = wdlRand,
                     wdlGreedy = wdlGreedy,
+                    wdlTactical = wdlTact,
                     wdlPast = wdlPast,
                     lastValLoss = vLoss,
                     lastPolLoss = pLoss,
@@ -308,7 +320,7 @@ object TrainingManager {
         scope.launch {
             val mode = _uiState.value.mode
             val nn = nets[mode]!!
-            val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 10)
+            val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 8)
             val cur = persistedStats[mode] ?: PersistedStats()
             val sHist = (cur.strengthHistory + report.strengthPercent).takeLast(100)
             val updatedStats = cur.copy(
@@ -316,9 +328,11 @@ object TrainingManager {
                 estimatedElo = report.estimatedElo,
                 winRateVsRandom = report.vsRandom.winRate,
                 winRateVsGreedy = report.vsGreedy.winRate,
+                winRateVsTactical = report.vsTactical.winRate,
                 winRateVsPast = report.vsPastSelf?.winRate,
                 wdlRandom = report.vsRandom.shortSummary(),
                 wdlGreedy = report.vsGreedy.shortSummary(),
+                wdlTactical = report.vsTactical.shortSummary(),
                 wdlPast = report.vsPastSelf?.shortSummary(),
                 strengthHistory = sHist
             )
@@ -329,9 +343,11 @@ object TrainingManager {
                 estimatedElo = updatedStats.estimatedElo,
                 winRateVsRandom = updatedStats.winRateVsRandom,
                 winRateVsGreedy = updatedStats.winRateVsGreedy,
+                winRateVsTactical = updatedStats.winRateVsTactical,
                 winRateVsPast = updatedStats.winRateVsPast,
                 wdlRandom = updatedStats.wdlRandom,
                 wdlGreedy = updatedStats.wdlGreedy,
+                wdlTactical = updatedStats.wdlTactical,
                 wdlPast = updatedStats.wdlPast,
                 strengthHistory = updatedStats.strengthHistory
             )
@@ -383,6 +399,7 @@ object TrainingManager {
             appendLine("Benchmarks:")
             appendLine("  • vs Random: ${s.winRateVsRandom?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlRandom ?: "—"})")
             appendLine("  • vs Greedy: ${s.winRateVsGreedy?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlGreedy ?: "—"})")
+            appendLine("  • vs Tactical (2-Ply): ${s.winRateVsTactical?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlTactical ?: "—"})")
             appendLine("  • vs Past Self: ${s.winRateVsPast?.let { "${it.toInt()}%" } ?: "—"} (${s.wdlPast ?: "—"})")
             appendLine("Losses: Total=$totLoss (Value=$vLoss, Policy=$pLoss)")
             if (recentStrength.isNotEmpty()) appendLine("Strength Trend: $recentStrength")

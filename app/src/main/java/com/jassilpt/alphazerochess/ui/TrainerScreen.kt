@@ -126,15 +126,24 @@ fun TrainerScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatMiniBox(
-                        label = "vs Random",
+                        label = "vs Random (L1)",
                         value = state.winRateVsRandom?.let { "${it.toInt()}%" } ?: "—",
                         sub = state.wdlRandom,
                         modifier = Modifier.weight(1f)
                     )
                     StatMiniBox(
-                        label = "vs Greedy",
+                        label = "vs Greedy (L2)",
                         value = state.winRateVsGreedy?.let { "${it.toInt()}%" } ?: "—",
                         sub = state.wdlGreedy,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatMiniBox(
+                        label = "vs Tactical (L3)",
+                        value = state.winRateVsTactical?.let { "${it.toInt()}%" } ?: "—",
+                        sub = state.wdlTactical,
                         modifier = Modifier.weight(1f)
                     )
                     StatMiniBox(
