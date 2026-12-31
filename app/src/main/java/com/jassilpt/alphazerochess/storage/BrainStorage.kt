@@ -130,9 +130,12 @@ object BrainStorage {
             nn.reset()
             for (arr in nn.getWeightArrays()) {
                 val len = inp.readInt()
+                if (len != arr.size) {
+                    nn.reset()
+                    throw IllegalStateException("Weight array size mismatch: expected ${arr.size}, got $len")
+                }
                 for (i in 0 until len) {
-                    val v = inp.readFloat()
-                    if (i < arr.size) arr[i] = v
+                    arr[i] = inp.readFloat()
                 }
             }
             nn.setStepCountForLoad(steps)

@@ -204,12 +204,20 @@ object TrainingManager {
                 if (buf.size >= warmupTarget) {
                     var vSum = 0f
                     var pSum = 0f
-                    val iters = 8
+                    val isResNet = (mode == BoardMode.STANDARD_8X8_RESNET)
+                    val iters = if (isResNet) 4 else 8
+                    val batchSize = if (isResNet) 24 else 32
                     for (i in 0 until iters) {
-                        val batch = samplePrioritizedBatch(buf, decBuf, 32)
+                        if (isResNet) {
+                            _uiState.value = _uiState.value.copy(
+                                statusNote = "Training ResNet (${i + 1}/$iters, LR=${String.format("%.4f", activeLr)})..."
+                            )
+                        }
+                        val batch = samplePrioritizedBatch(buf, decBuf, batchSize)
                         val loss = nn.trainBatch(batch, lr = activeLr)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
+                        yield()
                     }
                     vLoss = vSum / iters
                     pLoss = pSum / iters
@@ -230,6 +238,10 @@ object TrainingManager {
                 val lHist = curStats.lossHistory.toMutableList()
 
                 if (newTotalGames % benchmarkEvery == 0) {
+                    _uiState.value = _uiState.value.copy(
+                        statusNote = "Running benchmark at $newTotalGames games..."
+                    )
+                    yield()
                     val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 6)
                     strength = report.strengthPercent
                     elo = report.estimatedElo
@@ -508,12 +520,12 @@ object TrainingManager {
             var lastV = 0f
             var lastP = 0f
             for (step in 1..totalSteps) {
-                val batch = ArrayList<TrainingSample>(32)
-                for (j in 0 until 32) batch.add(distillSamples[rng.nextInt(distillSamples.size)])
+                val batch = ArrayList<TrainingSample>(24)
+                for (j in 0 until 24) batch.add(distillSamples[rng.nextInt(distillSamples.size)])
                 val loss = student.trainBatch(batch, lr = 0.001f)
                 lastV = loss.valLoss
                 lastP = loss.polLoss
-                if (step % 8 == 0 || step == totalSteps) {
+                if (step % 4 == 0 || step == totalSteps) {
                     _uiState.value = _uiState.value.copy(
                         trainingSteps = student.stepCount,
                         bufferSize = resBuf.size,
@@ -521,8 +533,8 @@ object TrainingManager {
                         lastPolLoss = lastP,
                         statusNote = "Distilling into ResNet ($step/$totalSteps)..."
                     )
-                    yield()
                 }
+                yield()
             }
 
             _uiState.value = _uiState.value.copy(statusNote = "Running initial ResNet benchmark...")

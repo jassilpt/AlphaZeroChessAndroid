@@ -57,16 +57,19 @@ class ChessEngineTest {
             targetPi = res.pi,
             targetZ = 0.25f
         )
-        val loss = net.trainBatch(listOf(sample, sample), lr = 0.001f)
-        assertTrue(!loss.valLoss.isNaN() && !loss.polLoss.isNaN())
-        assertEquals(1, net.stepCount)
+        val loss1 = net.trainBatch(listOf(sample, sample), lr = 0.001f)
+        val loss2 = net.trainBatch(listOf(sample, sample), lr = 0.001f)
+        assertTrue(!loss1.valLoss.isNaN() && !loss1.polLoss.isNaN())
+        assertTrue(!loss2.valLoss.isNaN() && !loss2.polLoss.isNaN())
+        assertEquals(2, net.stepCount)
         assertEquals(20, net.getWeightArrays().size)
 
         val cloned = net.cloneForInference()
-        assertEquals(1, cloned.stepCount)
+        assertEquals(2, cloned.stepCount)
         val evalOrig = net.evaluate(state, legalActions)
         val evalClone = cloned.evaluate(state, legalActions)
         assertEquals(evalOrig.value, evalClone.value, 1e-4f)
+        assertEquals(1f, evalOrig.priors.sum(), 1e-3f)
     }
 
     @Test

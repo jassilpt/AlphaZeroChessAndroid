@@ -14,25 +14,29 @@ import kotlin.math.tanh
 /**
  * Mobile-optimized Mini-ResNet (CNN) for 8x8 Chess:
  * - Spatial 3x3 convolutions natively learn ranks, files, diagonals, and knight forks across all 64 squares.
+ * - Uses 10x10 zero-padded unrolled 3x3 kernels, pre-allocated scratch buffers (zero per-call GC),
+ *   and sparse Adam updates on touched policy actions for smooth mobile training.
  * - Architecture:
- *     Input (16 x 8 x 8) -> Stem Conv3x3 (16->32, ReLU)
- *     -> ResBlock 1 (Conv3x3 32->32 + ReLU + Conv3x3 32->32 + Skip + ReLU)
- *     -> ResBlock 2 (Conv3x3 32->32 + ReLU + Conv3x3 32->32 + Skip + ReLU)
- *     -> Policy Head: Conv1x1 (32->8, ReLU) -> Linear (512 -> 4096 masked to legal moves)
- *     -> Value Head:  Conv1x1 (32->4, ReLU) -> Linear (256 -> 64, ReLU) -> Linear (64 -> 1, tanh)
+ *     Input (16 x 8 x 8) -> Stem Conv3x3 (16->20, ReLU)
+ *     -> ResBlock 1 (Conv3x3 20->20 + ReLU + Conv3x3 20->20 + Skip + ReLU)
+ *     -> ResBlock 2 (Conv3x3 20->20 + ReLU + Conv3x3 20->20 + Skip + ReLU)
+ *     -> Policy Head: Conv1x1 (20->4, ReLU) -> Linear (256 -> 4096 masked to legal moves)
+ *     -> Value Head:  Conv1x1 (20->2, ReLU) -> Linear (128 -> 48, ReLU) -> Linear (48 -> 1, tanh)
  */
 class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNET) : ChessNet {
     companion object {
         const val C_IN = 16
-        const val C = 32
+        const val C = 20
         const val H = 8
         const val W = 8
         const val HW = 64
-        const val P_CH = 8
-        const val P_FLAT = P_CH * HW // 512
-        const val V_CH = 4
-        const val V_FLAT = V_CH * HW // 256
-        const val V_HID = 64
+        const val PAD_W = 10
+        const val PAD_HW = 100
+        const val P_CH = 4
+        const val P_FLAT = P_CH * HW // 256
+        const val V_CH = 2
+        const val V_FLAT = V_CH * HW // 128
+        const val V_HID = 48
         const val POL_DIM = 4096
     }
 
@@ -64,6 +68,44 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     // Adam momentums
     private lateinit var mArrs: List<FloatArray>
     private lateinit var vArrs: List<FloatArray>
+    private val actionSteps = IntArray(POL_DIM)
+
+    // Pre-allocated forward & backward scratch buffers (guarded by @Synchronized)
+    private val padX = FloatArray(C_IN * PAD_HW)
+    private val padX0 = FloatArray(C * PAD_HW)
+    private val padX1a = FloatArray(C * PAD_HW)
+    private val padX1 = FloatArray(C * PAD_HW)
+    private val padX2a = FloatArray(C * PAD_HW)
+
+    private val xBuf = FloatArray(C_IN * HW)
+    private val x0Buf = FloatArray(C * HW)
+    private val x1aBuf = FloatArray(C * HW)
+    private val x1Buf = FloatArray(C * HW)
+    private val x2aBuf = FloatArray(C * HW)
+    private val x2Buf = FloatArray(C * HW)
+    private val pFeatBuf = FloatArray(P_FLAT)
+    private val vFeatBuf = FloatArray(V_FLAT)
+    private val vhBuf = FloatArray(V_HID)
+
+    private val dPadBuf = FloatArray(C * PAD_HW)
+    private val dPadInDummy = FloatArray(C_IN * PAD_HW)
+    private val dvhBuf = FloatArray(V_HID)
+    private val dvFeatBuf = FloatArray(V_FLAT)
+    private val dpFeatBuf = FloatArray(P_FLAT)
+    private val dx2Buf = FloatArray(C * HW)
+    private val dx2bBuf = FloatArray(C * HW)
+    private val dx2aBuf = FloatArray(C * HW)
+    private val dx1Buf = FloatArray(C * HW)
+    private val dx1bBuf = FloatArray(C * HW)
+    private val dx1aBuf = FloatArray(C * HW)
+    private val dx0Buf = FloatArray(C * HW)
+    private val dxDummyBuf = FloatArray(C_IN * HW)
+    private val pLogitsBuf = FloatArray(256)
+
+    // Pre-allocated gradient buffers
+    private lateinit var gradArrs: List<FloatArray>
+    private val touchedActionFlags = BooleanArray(POL_DIM)
+    private val touchedActionList = IntArray(POL_DIM)
 
     init {
         reset()
@@ -78,6 +120,8 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     @Synchronized
     override fun reset() {
         stepCount = 0
+        actionSteps.fill(0)
+
         wStem = initArr(C * C_IN * 9, sqrt(2.0 / (C_IN * 9)).toFloat())
         bStem = FloatArray(C)
 
@@ -102,6 +146,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         val weights = getWeightArrays()
         mArrs = weights.map { FloatArray(it.size) }
         vArrs = weights.map { FloatArray(it.size) }
+        gradArrs = weights.map { FloatArray(it.size) }
     }
 
     override fun getWeightArrays(): List<FloatArray> = listOf(
@@ -128,8 +173,19 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         }
     }
 
-    private fun conv3x3Forward(
-        inp: FloatArray, cIn: Int,
+    private fun padPlanes(src: FloatArray, ch: Int, padDst: FloatArray) {
+        padDst.fill(0f)
+        for (c in 0 until ch) {
+            val sOff = c * HW
+            val pOff = c * PAD_HW
+            for (r in 0 until H) {
+                System.arraycopy(src, sOff + r * W, padDst, pOff + (r + 1) * PAD_W + 1, W)
+            }
+        }
+    }
+
+    private fun conv3x3ForwardPadded(
+        padIn: FloatArray, cIn: Int,
         w: FloatArray, b: FloatArray, cOut: Int,
         out: FloatArray, applyRelu: Boolean
     ) {
@@ -137,28 +193,28 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
             val outOff = co * HW
             val bias = b[co]
             for (sq in 0 until HW) out[outOff + sq] = bias
+
             val wCoOff = co * cIn * 9
             for (ci in 0 until cIn) {
-                val inOff = ci * HW
+                val pBase = ci * PAD_HW
                 val wOff = wCoOff + ci * 9
+                val w0 = w[wOff]; val w1 = w[wOff + 1]; val w2 = w[wOff + 2]
+                val w3 = w[wOff + 3]; val w4 = w[wOff + 4]; val w5 = w[wOff + 5]
+                val w6 = w[wOff + 6]; val w7 = w[wOff + 7]; val w8 = w[wOff + 8]
+
+                var oIdx = outOff
                 for (r in 0 until H) {
+                    var p = pBase + (r + 1) * PAD_W + 1
                     for (c in 0 until W) {
-                        var sum = 0f
-                        for (ky in -1..1) {
-                            val nr = r + ky
-                            if (nr < 0 || nr >= H) continue
-                            val rowIn = inOff + nr * W
-                            val wRow = wOff + (ky + 1) * 3
-                            for (kx in -1..1) {
-                                val nc = c + kx
-                                if (nc < 0 || nc >= W) continue
-                                sum += inp[rowIn + nc] * w[wRow + (kx + 1)]
-                            }
-                        }
-                        out[outOff + r * W + c] += sum
+                        out[oIdx++] +=
+                            padIn[p - 11] * w0 + padIn[p - 10] * w1 + padIn[p - 9] * w2 +
+                            padIn[p - 1] * w3 + padIn[p] * w4 + padIn[p + 1] * w5 +
+                            padIn[p + 9] * w6 + padIn[p + 10] * w7 + padIn[p + 11] * w8
+                        p++
                     }
                 }
             }
+
             if (applyRelu) {
                 for (sq in 0 until HW) {
                     val v = out[outOff + sq]
@@ -168,12 +224,14 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         }
     }
 
-    private fun conv3x3Backward(
-        inp: FloatArray, cIn: Int,
+    private fun conv3x3BackwardPadded(
+        padIn: FloatArray, cIn: Int,
         w: FloatArray, cOut: Int,
         dOut: FloatArray, dIn: FloatArray,
+        dPadTmp: FloatArray,
         gw: FloatArray, gb: FloatArray
     ) {
+        dPadTmp.fill(0f)
         for (co in 0 until cOut) {
             val outOff = co * HW
             var bSum = 0f
@@ -182,27 +240,49 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
 
             val wCoOff = co * cIn * 9
             for (ci in 0 until cIn) {
-                val inOff = ci * HW
+                val pBase = ci * PAD_HW
                 val wOff = wCoOff + ci * 9
+                val w0 = w[wOff]; val w1 = w[wOff + 1]; val w2 = w[wOff + 2]
+                val w3 = w[wOff + 3]; val w4 = w[wOff + 4]; val w5 = w[wOff + 5]
+                val w6 = w[wOff + 6]; val w7 = w[wOff + 7]; val w8 = w[wOff + 8]
+
+                var gw0 = 0f; var gw1 = 0f; var gw2 = 0f
+                var gw3 = 0f; var gw4 = 0f; var gw5 = 0f
+                var gw6 = 0f; var gw7 = 0f; var gw8 = 0f
+
+                var oIdx = outOff
                 for (r in 0 until H) {
+                    var p = pBase + (r + 1) * PAD_W + 1
                     for (c in 0 until W) {
-                        val gradOut = dOut[outOff + r * W + c]
-                        if (gradOut == 0f) continue
-                        for (ky in -1..1) {
-                            val nr = r + ky
-                            if (nr < 0 || nr >= H) continue
-                            val rowIn = inOff + nr * W
-                            val wRow = wOff + (ky + 1) * 3
-                            for (kx in -1..1) {
-                                val nc = c + kx
-                                if (nc < 0 || nc >= W) continue
-                                val inIdx = rowIn + nc
-                                val wIdx = wRow + (kx + 1)
-                                gw[wIdx] += gradOut * inp[inIdx]
-                                dIn[inIdx] += gradOut * w[wIdx]
-                            }
+                        val g = dOut[oIdx++]
+                        if (g != 0f) {
+                            gw0 += g * padIn[p - 11]; gw1 += g * padIn[p - 10]; gw2 += g * padIn[p - 9]
+                            gw3 += g * padIn[p - 1];  gw4 += g * padIn[p];      gw5 += g * padIn[p + 1]
+                            gw6 += g * padIn[p + 9];  gw7 += g * padIn[p + 10]; gw8 += g * padIn[p + 11]
+
+                            dPadTmp[p - 11] += g * w0; dPadTmp[p - 10] += g * w1; dPadTmp[p - 9] += g * w2
+                            dPadTmp[p - 1] += g * w3;  dPadTmp[p] += g * w4;      dPadTmp[p + 1] += g * w5
+                            dPadTmp[p + 9] += g * w6;  dPadTmp[p + 10] += g * w7; dPadTmp[p + 11] += g * w8
                         }
+                        p++
                     }
+                }
+
+                gw[wOff] += gw0; gw[wOff + 1] += gw1; gw[wOff + 2] += gw2
+                gw[wOff + 3] += gw3; gw[wOff + 4] += gw4; gw[wOff + 5] += gw5
+                gw[wOff + 6] += gw6; gw[wOff + 7] += gw7; gw[wOff + 8] += gw8
+            }
+        }
+
+        // Accumulate inner 8x8 from dPadTmp into dIn
+        for (ci in 0 until cIn) {
+            val dOff = ci * HW
+            val pBase = ci * PAD_HW
+            for (r in 0 until H) {
+                val pRow = pBase + (r + 1) * PAD_W + 1
+                val dRow = dOff + r * W
+                for (c in 0 until W) {
+                    dIn[dRow + c] += dPadTmp[pRow + c]
                 }
             }
         }
@@ -261,59 +341,55 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
 
     @Synchronized
     override fun evaluate(state: ChessState, legalActions: IntArray): EvalResult {
-        val x = FloatArray(C_IN * HW)
-        decodePlanes(NeuralNet.encodeSparse(state), x)
+        decodePlanes(NeuralNet.encodeSparse(state), xBuf)
 
-        val x0 = FloatArray(C * HW)
-        conv3x3Forward(x, C_IN, wStem, bStem, C, x0, applyRelu = true)
+        padPlanes(xBuf, C_IN, padX)
+        conv3x3ForwardPadded(padX, C_IN, wStem, bStem, C, x0Buf, applyRelu = true)
 
-        val x1a = FloatArray(C * HW)
-        conv3x3Forward(x0, C, w1a, b1a, C, x1a, applyRelu = true)
-        val x1 = FloatArray(C * HW)
-        conv3x3Forward(x1a, C, w1b, b1b, C, x1, applyRelu = false)
-        for (i in x1.indices) {
-            val s = x1[i] + x0[i]
-            x1[i] = if (s > 0f) s else 0f
+        padPlanes(x0Buf, C, padX0)
+        conv3x3ForwardPadded(padX0, C, w1a, b1a, C, x1aBuf, applyRelu = true)
+        padPlanes(x1aBuf, C, padX1a)
+        conv3x3ForwardPadded(padX1a, C, w1b, b1b, C, x1Buf, applyRelu = false)
+        for (i in x1Buf.indices) {
+            val s = x1Buf[i] + x0Buf[i]
+            x1Buf[i] = if (s > 0f) s else 0f
         }
 
-        val x2a = FloatArray(C * HW)
-        conv3x3Forward(x1, C, w2a, b2a, C, x2a, applyRelu = true)
-        val x2 = FloatArray(C * HW)
-        conv3x3Forward(x2a, C, w2b, b2b, C, x2, applyRelu = false)
-        for (i in x2.indices) {
-            val s = x2[i] + x1[i]
-            x2[i] = if (s > 0f) s else 0f
+        padPlanes(x1Buf, C, padX1)
+        conv3x3ForwardPadded(padX1, C, w2a, b2a, C, x2aBuf, applyRelu = true)
+        padPlanes(x2aBuf, C, padX2a)
+        conv3x3ForwardPadded(padX2a, C, w2b, b2b, C, x2Buf, applyRelu = false)
+        for (i in x2Buf.indices) {
+            val s = x2Buf[i] + x1Buf[i]
+            x2Buf[i] = if (s > 0f) s else 0f
         }
 
         // Value Head
-        val vFeat = FloatArray(V_FLAT)
-        conv1x1Forward(x2, C, wVConv, bVConv, V_CH, vFeat)
-        val vh = FloatArray(V_HID)
+        conv1x1Forward(x2Buf, C, wVConv, bVConv, V_CH, vFeatBuf)
         for (i in 0 until V_HID) {
             var s = bv1[i]
             val off = i * V_FLAT
             for (j in 0 until V_FLAT) {
-                val v = vFeat[j]
+                val v = vFeatBuf[j]
                 if (v != 0f) s += wv1[off + j] * v
             }
-            vh[i] = if (s > 0f) s else 0f
+            vhBuf[i] = if (s > 0f) s else 0f
         }
         var vLogit = bv2[0]
-        for (j in 0 until V_HID) vLogit += wv2[j] * vh[j]
+        for (j in 0 until V_HID) vLogit += wv2[j] * vhBuf[j]
         val value = tanh(vLogit.toDouble()).toFloat()
 
         // Policy Head
         val priors = FloatArray(legalActions.size)
         if (legalActions.isNotEmpty()) {
-            val pFeat = FloatArray(P_FLAT)
-            conv1x1Forward(x2, C, wPConv, bPConv, P_CH, pFeat)
+            conv1x1Forward(x2Buf, C, wPConv, bPConv, P_CH, pFeatBuf)
             var maxL = Float.NEGATIVE_INFINITY
             for (k in legalActions.indices) {
                 val a = legalActions[k]
                 var s = bp[a]
                 val off = a * P_FLAT
                 for (j in 0 until P_FLAT) {
-                    val v = pFeat[j]
+                    val v = pFeatBuf[j]
                     if (v != 0f) s += wp[off + j] * v
                 }
                 priors[k] = s
@@ -337,73 +413,63 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         val bs = batch.size
         if (bs == 0) return LossResult(0f, 0f)
 
-        val gwStem = FloatArray(wStem.size); val gbStem = FloatArray(bStem.size)
-        val gw1a = FloatArray(w1a.size); val gb1a = FloatArray(b1a.size)
-        val gw1b = FloatArray(w1b.size); val gb1b = FloatArray(b1b.size)
-        val gw2a = FloatArray(w2a.size); val gb2a = FloatArray(b2a.size)
-        val gw2b = FloatArray(w2b.size); val gb2b = FloatArray(b2b.size)
-        val gwPConv = FloatArray(wPConv.size); val gbPConv = FloatArray(bPConv.size)
-        val gwp = FloatArray(wp.size); val gbp = FloatArray(bp.size)
-        val gwVConv = FloatArray(wVConv.size); val gbVConv = FloatArray(bVConv.size)
-        val gwv1 = FloatArray(wv1.size); val gbv1 = FloatArray(bv1.size)
-        val gwv2 = FloatArray(wv2.size); val gbv2 = FloatArray(1)
+        // Zero dense gradient buffers (indices 12 & 13 are wp & bp, cleared sparsely via touchedActionList)
+        for (k in gradArrs.indices) {
+            if (k != 12 && k != 13) gradArrs[k].fill(0f)
+        }
+        val gwStem = gradArrs[0]; val gbStem = gradArrs[1]
+        val gw1a = gradArrs[2]; val gb1a = gradArrs[3]
+        val gw1b = gradArrs[4]; val gb1b = gradArrs[5]
+        val gw2a = gradArrs[6]; val gb2a = gradArrs[7]
+        val gw2b = gradArrs[8]; val gb2b = gradArrs[9]
+        val gwPConv = gradArrs[10]; val gbPConv = gradArrs[11]
+        val gwp = gradArrs[12]; val gbp = gradArrs[13]
+        val gwVConv = gradArrs[14]; val gbVConv = gradArrs[15]
+        val gwv1 = gradArrs[16]; val gbv1 = gradArrs[17]
+        val gwv2 = gradArrs[18]; val gbv2 = gradArrs[19]
 
+        var touchedCount = 0
         var totalVLoss = 0f
         var totalPLoss = 0f
 
-        val x = FloatArray(C_IN * HW)
-        val x0 = FloatArray(C * HW)
-        val x1a = FloatArray(C * HW)
-        val x1 = FloatArray(C * HW)
-        val x2a = FloatArray(C * HW)
-        val x2 = FloatArray(C * HW)
-        val pFeat = FloatArray(P_FLAT)
-        val vFeat = FloatArray(V_FLAT)
-        val vh = FloatArray(V_HID)
-
-        val dvh = FloatArray(V_HID)
-        val dvFeat = FloatArray(V_FLAT)
-        val dpFeat = FloatArray(P_FLAT)
-        val dx2 = FloatArray(C * HW)
-        val dx2b = FloatArray(C * HW)
-        val dx2a = FloatArray(C * HW)
-        val dx1 = FloatArray(C * HW)
-        val dx1b = FloatArray(C * HW)
-        val dx1a = FloatArray(C * HW)
-        val dx0 = FloatArray(C * HW)
-        val dxDummy = FloatArray(C_IN * HW)
-
         for (sample in batch) {
-            decodePlanes(sample.activeIndices, x)
+            decodePlanes(sample.activeIndices, xBuf)
 
             // Forward trunk
-            conv3x3Forward(x, C_IN, wStem, bStem, C, x0, applyRelu = true)
-            conv3x3Forward(x0, C, w1a, b1a, C, x1a, applyRelu = true)
-            conv3x3Forward(x1a, C, w1b, b1b, C, x1, applyRelu = false)
-            for (i in x1.indices) {
-                val s = x1[i] + x0[i]
-                x1[i] = if (s > 0f) s else 0f
+            padPlanes(xBuf, C_IN, padX)
+            conv3x3ForwardPadded(padX, C_IN, wStem, bStem, C, x0Buf, applyRelu = true)
+
+            padPlanes(x0Buf, C, padX0)
+            conv3x3ForwardPadded(padX0, C, w1a, b1a, C, x1aBuf, applyRelu = true)
+            padPlanes(x1aBuf, C, padX1a)
+            conv3x3ForwardPadded(padX1a, C, w1b, b1b, C, x1Buf, applyRelu = false)
+            for (i in x1Buf.indices) {
+                val s = x1Buf[i] + x0Buf[i]
+                x1Buf[i] = if (s > 0f) s else 0f
             }
-            conv3x3Forward(x1, C, w2a, b2a, C, x2a, applyRelu = true)
-            conv3x3Forward(x2a, C, w2b, b2b, C, x2, applyRelu = false)
-            for (i in x2.indices) {
-                val s = x2[i] + x1[i]
-                x2[i] = if (s > 0f) s else 0f
+
+            padPlanes(x1Buf, C, padX1)
+            conv3x3ForwardPadded(padX1, C, w2a, b2a, C, x2aBuf, applyRelu = true)
+            padPlanes(x2aBuf, C, padX2a)
+            conv3x3ForwardPadded(padX2a, C, w2b, b2b, C, x2Buf, applyRelu = false)
+            for (i in x2Buf.indices) {
+                val s = x2Buf[i] + x1Buf[i]
+                x2Buf[i] = if (s > 0f) s else 0f
             }
 
             // Value forward
-            conv1x1Forward(x2, C, wVConv, bVConv, V_CH, vFeat)
+            conv1x1Forward(x2Buf, C, wVConv, bVConv, V_CH, vFeatBuf)
             for (i in 0 until V_HID) {
                 var s = bv1[i]
                 val off = i * V_FLAT
                 for (j in 0 until V_FLAT) {
-                    val v = vFeat[j]
+                    val v = vFeatBuf[j]
                     if (v != 0f) s += wv1[off + j] * v
                 }
-                vh[i] = if (s > 0f) s else 0f
+                vhBuf[i] = if (s > 0f) s else 0f
             }
             var vLogit = bv2[0]
-            for (j in 0 until V_HID) vLogit += wv2[j] * vh[j]
+            for (j in 0 until V_HID) vLogit += wv2[j] * vhBuf[j]
             val vPred = tanh(vLogit.toDouble()).toFloat()
             val vErr = vPred - sample.targetZ
             totalVLoss += vErr * vErr
@@ -411,112 +477,140 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
             // Value backward
             val dvLogit = (2f * vErr * (1f - vPred * vPred)) / bs
             gbv2[0] += dvLogit
-            dvh.fill(0f)
+            dvhBuf.fill(0f)
             for (j in 0 until V_HID) {
-                gwv2[j] += dvLogit * vh[j]
-                if (vh[j] > 0f) dvh[j] = dvLogit * wv2[j]
+                gwv2[j] += dvLogit * vhBuf[j]
+                if (vhBuf[j] > 0f) dvhBuf[j] = dvLogit * wv2[j]
             }
-            dvFeat.fill(0f)
+            dvFeatBuf.fill(0f)
             for (i in 0 until V_HID) {
-                val dv = dvh[i]
+                val dv = dvhBuf[i]
                 if (dv == 0f) continue
                 gbv1[i] += dv
                 val off = i * V_FLAT
                 for (j in 0 until V_FLAT) {
-                    gwv1[off + j] += dv * vFeat[j]
-                    if (vFeat[j] > 0f) dvFeat[j] += dv * wv1[off + j]
+                    gwv1[off + j] += dv * vFeatBuf[j]
+                    if (vFeatBuf[j] > 0f) dvFeatBuf[j] += dv * wv1[off + j]
                 }
             }
-            dx2.fill(0f)
-            conv1x1Backward(x2, C, wVConv, V_CH, dvFeat, dx2, gwVConv, gbVConv)
+            dx2Buf.fill(0f)
+            conv1x1Backward(x2Buf, C, wVConv, V_CH, dvFeatBuf, dx2Buf, gwVConv, gbVConv)
 
             // Policy forward & backward
             val legal = sample.legalActions
             val pi = sample.targetPi
             if (legal.isNotEmpty()) {
-                conv1x1Forward(x2, C, wPConv, bPConv, P_CH, pFeat)
-                val pLogits = FloatArray(legal.size)
+                conv1x1Forward(x2Buf, C, wPConv, bPConv, P_CH, pFeatBuf)
+                val pLogits = if (legal.size <= pLogitsBuf.size) pLogitsBuf else FloatArray(legal.size)
                 var maxL = Float.NEGATIVE_INFINITY
                 for (k in legal.indices) {
                     val a = legal[k]
                     var s = bp[a]
                     val off = a * P_FLAT
                     for (j in 0 until P_FLAT) {
-                        val v = pFeat[j]
+                        val v = pFeatBuf[j]
                         if (v != 0f) s += wp[off + j] * v
                     }
                     pLogits[k] = s
                     if (s > maxL) maxL = s
                 }
                 var sumExp = 0f
-                for (k in pLogits.indices) {
+                for (k in legal.indices) {
                     val e = exp((pLogits[k] - maxL).toDouble()).toFloat()
                     pLogits[k] = e
                     sumExp += e
                 }
                 val invSum = 1f / (if (sumExp > 0f) sumExp else 1f)
-                dpFeat.fill(0f)
+                dpFeatBuf.fill(0f)
                 for (k in legal.indices) {
                     val p = pLogits[k] * invSum
                     if (pi[k] > 0f) totalPLoss -= pi[k] * ln((p + 1e-8f).toDouble()).toFloat()
                     val dLogit = (p - pi[k]) / bs
                     val a = legal[k]
+                    if (!touchedActionFlags[a]) {
+                        touchedActionFlags[a] = true
+                        touchedActionList[touchedCount++] = a
+                    }
                     gbp[a] += dLogit
                     val off = a * P_FLAT
                     for (j in 0 until P_FLAT) {
-                        gwp[off + j] += dLogit * pFeat[j]
-                        if (pFeat[j] > 0f) dpFeat[j] += dLogit * wp[off + j]
+                        val pf = pFeatBuf[j]
+                        if (pf != 0f) {
+                            gwp[off + j] += dLogit * pf
+                            dpFeatBuf[j] += dLogit * wp[off + j]
+                        }
                     }
                 }
-                conv1x1Backward(x2, C, wPConv, P_CH, dpFeat, dx2, gwPConv, gbPConv)
+                conv1x1Backward(x2Buf, C, wPConv, P_CH, dpFeatBuf, dx2Buf, gwPConv, gbPConv)
             }
 
             // Backward ResBlock 2
-            for (i in dx2b.indices) {
-                dx2b[i] = if (x2[i] > 0f) dx2[i] else 0f
+            for (i in dx2bBuf.indices) {
+                dx2bBuf[i] = if (x2Buf[i] > 0f) dx2Buf[i] else 0f
             }
-            dx1.fill(0f)
-            System.arraycopy(dx2b, 0, dx1, 0, dx1.size) // Skip connection gradient
-            dx2a.fill(0f)
-            conv3x3Backward(x2a, C, w2b, C, dx2b, dx2a, gw2b, gb2b)
-            for (i in dx2a.indices) if (x2a[i] <= 0f) dx2a[i] = 0f
-            conv3x3Backward(x1, C, w2a, C, dx2a, dx1, gw2a, gb2a)
+            System.arraycopy(dx2bBuf, 0, dx1Buf, 0, dx1Buf.size) // Skip connection gradient
+            dx2aBuf.fill(0f)
+            conv3x3BackwardPadded(padX2a, C, w2b, C, dx2bBuf, dx2aBuf, dPadBuf, gw2b, gb2b)
+            for (i in dx2aBuf.indices) if (x2aBuf[i] <= 0f) dx2aBuf[i] = 0f
+            conv3x3BackwardPadded(padX1, C, w2a, C, dx2aBuf, dx1Buf, dPadBuf, gw2a, gb2a)
 
             // Backward ResBlock 1
-            for (i in dx1b.indices) {
-                dx1b[i] = if (x1[i] > 0f) dx1[i] else 0f
+            for (i in dx1bBuf.indices) {
+                dx1bBuf[i] = if (x1Buf[i] > 0f) dx1Buf[i] else 0f
             }
-            dx0.fill(0f)
-            System.arraycopy(dx1b, 0, dx0, 0, dx0.size) // Skip connection gradient
-            dx1a.fill(0f)
-            conv3x3Backward(x1a, C, w1b, C, dx1b, dx1a, gw1b, gb1b)
-            for (i in dx1a.indices) if (x1a[i] <= 0f) dx1a[i] = 0f
-            conv3x3Backward(x0, C, w1a, C, dx1a, dx0, gw1a, gb1a)
+            System.arraycopy(dx1bBuf, 0, dx0Buf, 0, dx0Buf.size) // Skip connection gradient
+            dx1aBuf.fill(0f)
+            conv3x3BackwardPadded(padX1a, C, w1b, C, dx1bBuf, dx1aBuf, dPadBuf, gw1b, gb1b)
+            for (i in dx1aBuf.indices) if (x1aBuf[i] <= 0f) dx1aBuf[i] = 0f
+            conv3x3BackwardPadded(padX0, C, w1a, C, dx1aBuf, dx0Buf, dPadBuf, gw1a, gb1a)
 
             // Backward Stem
-            for (i in dx0.indices) if (x0[i] <= 0f) dx0[i] = 0f
-            dxDummy.fill(0f)
-            conv3x3Backward(x, C_IN, wStem, C, dx0, dxDummy, gwStem, gbStem)
+            for (i in dx0Buf.indices) if (x0Buf[i] <= 0f) dx0Buf[i] = 0f
+            dxDummyBuf.fill(0f)
+            conv3x3BackwardPadded(padX, C_IN, wStem, C, dx0Buf, dxDummyBuf, dPadInDummy, gwStem, gbStem)
         }
 
         stepCount++
         val b1Corr = 1f - 0.9.pow(stepCount).toFloat()
         val b2Corr = 1f - 0.999.pow(stepCount).toFloat()
 
-        val grads = listOf(
-            gwStem, gbStem,
-            gw1a, gb1a, gw1b, gb1b,
-            gw2a, gb2a, gw2b, gb2b,
-            gwPConv, gbPConv, gwp, gbp,
-            gwVConv, gbVConv, gwv1, gbv1, gwv2, gbv2
-        )
         val weights = getWeightArrays()
-        val isWeight = listOf(
+        val isWeight = booleanArrayOf(
             true, false, true, false, true, false, true, false, true, false,
             true, false, true, false, true, false, true, false, true, false
         )
         for (k in weights.indices) {
-            adamUpdate(weights[k], grads[k], mArrs[k], vArrs[k], lr, if (isWeight[k]) 1e-4f else 0f, b1Corr, b2Corr)
+            if (k == 12 || k == 13) continue // Sparse Adam on wp & bp below
+            adamUpdate(weights[k], gradArrs[k], mArrs[k], vArrs[k], lr, if (isWeight[k]) 1e-4f else 0f, b1Corr, b2Corr)
+        }
+
+        // Sparse Adam update for touched policy head actions & immediate gradient cleanup
+        val mWp = mArrs[12]; val vWp = vArrs[12]
+        val mBp = mArrs[13]; val vBp = vArrs[13]
+        for (idx in 0 until touchedCount) {
+            val a = touchedActionList[idx]
+            val aStep = ++actionSteps[a]
+            val ab1 = 1f - 0.9.pow(aStep).toFloat()
+            val ab2 = 1f - 0.999.pow(aStep).toFloat()
+
+            var gbVal = gbp[a]
+            if (gbVal > 1f) gbVal = 1f else if (gbVal < -1f) gbVal = -1f
+            mBp[a] = 0.9f * mBp[a] + 0.1f * gbVal
+            vBp[a] = 0.999f * vBp[a] + 0.001f * gbVal * gbVal
+            bp[a] -= lr * (mBp[a] / ab1) / (sqrt((vBp[a] / ab2).toDouble()).toFloat() + 1e-8f)
+            gbp[a] = 0f
+
+            val off = a * P_FLAT
+            for (j in 0 until P_FLAT) {
+                val pIdx = off + j
+                var gwVal = gwp[pIdx] + 1e-4f * wp[pIdx]
+                if (gwVal > 1f) gwVal = 1f else if (gwVal < -1f) gwVal = -1f
+                mWp[pIdx] = 0.9f * mWp[pIdx] + 0.1f * gwVal
+                vWp[pIdx] = 0.999f * vWp[pIdx] + 0.001f * gwVal * gwVal
+                wp[pIdx] -= lr * (mWp[pIdx] / ab1) / (sqrt((vWp[pIdx] / ab2).toDouble()).toFloat() + 1e-8f)
+                gwp[pIdx] = 0f
+            }
+            touchedActionFlags[a] = false
         }
 
         return LossResult(totalVLoss / bs, totalPLoss / bs)
@@ -583,8 +677,10 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         for (i in keys.indices) {
             val ja = obj.getJSONArray(keys[i])
             val dst = arrs[i]
-            val n = minOf(ja.length(), dst.size)
-            for (j in 0 until n) dst[j] = ja.getDouble(j).toFloat()
+            require(ja.length() == dst.size) {
+                "Incompatible weight shape for ${keys[i]}: expected ${dst.size}, got ${ja.length()}"
+            }
+            for (j in 0 until dst.size) dst[j] = ja.getDouble(j).toFloat()
         }
     }
 }
