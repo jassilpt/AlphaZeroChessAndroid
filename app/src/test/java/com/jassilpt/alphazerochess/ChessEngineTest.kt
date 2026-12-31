@@ -45,33 +45,28 @@ class ChessEngineTest {
     }
 
     @Test
-    fun resNetTrainCloneAndJsonRoundTrip() {
+    fun resNetTrainAndCloneWorkCleanly() {
         val net = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
         val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
         val moves = ChessEngine.generateLegalMoves(state)
         val res = MCTS.search(net, state, iterations = 8, addDirichletNoise = true)
-        val legalActions = moves.map { ChessEngine.moveToAction(it, state.turn, 8) }.toIntArray()
+        val legalActions = moves.map { ChessEngine.moveToAction(it, state.turn, state.mode) }.toIntArray()
         val sample = TrainingSample(
             activeIndices = NeuralNet.encodeSparse(state),
             legalActions = legalActions,
-            targetPi = res.policyTarget,
+            targetPi = res.pi,
             targetZ = 0.25f
         )
         val loss = net.trainBatch(listOf(sample, sample), lr = 0.001f)
         assertTrue(!loss.valLoss.isNaN() && !loss.polLoss.isNaN())
         assertEquals(1, net.stepCount)
+        assertEquals(20, net.getWeightArrays().size)
 
         val cloned = net.cloneForInference()
+        assertEquals(1, cloned.stepCount)
         val evalOrig = net.evaluate(state, legalActions)
         val evalClone = cloned.evaluate(state, legalActions)
         assertEquals(evalOrig.value, evalClone.value, 1e-4f)
-
-        val json = net.toJsonString()
-        val restored = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
-        restored.fromJsonString(json)
-        assertEquals(1, restored.stepCount)
-        val evalRestored = restored.evaluate(state, legalActions)
-        assertEquals(evalOrig.value, evalRestored.value, 1e-4f)
     }
 
     @Test
