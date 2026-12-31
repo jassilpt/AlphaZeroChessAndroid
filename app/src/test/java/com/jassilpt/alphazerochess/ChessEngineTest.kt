@@ -76,6 +76,15 @@ class ChessEngineTest {
         assertEquals(1f, evalOrig.priors.sum(), 1e-3f)
     }
 
+    private fun maxAbsDelta(a: FloatArray, b: FloatArray): Float {
+        var maxD = 0f
+        for (i in a.indices) {
+            val d = kotlin.math.abs(a[i] - b[i])
+            if (d > maxD) maxD = d
+        }
+        return maxD
+    }
+
     @Test
     fun postRestartAdamHasNoWeightShock() {
         val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
@@ -89,7 +98,7 @@ class ChessEngineTest {
         val beforeRes = resNet.getWeightArrays()[0].copyOf()
         resNet.trainBatch(listOf(sample, sample), lr = 0.0005f)
         val afterRes = resNet.getWeightArrays()[0]
-        val maxDeltaRes = beforeRes.indices.maxOf { kotlin.math.abs(afterRes[it] - beforeRes[it]) }
+        val maxDeltaRes = maxAbsDelta(beforeRes, afterRes)
         assertTrue("ResNet post-restart max weight delta too large: $maxDeltaRes", maxDeltaRes < 0.0005f)
         assertEquals(50001, resNet.stepCount)
 
@@ -98,7 +107,7 @@ class ChessEngineTest {
         val beforeMlp = mlp.getWeightArrays()[0].copyOf()
         mlp.trainBatch(listOf(sample, sample), lr = 0.0005f)
         val afterMlp = mlp.getWeightArrays()[0]
-        val maxDeltaMlp = beforeMlp.indices.maxOf { kotlin.math.abs(afterMlp[it] - beforeMlp[it]) }
+        val maxDeltaMlp = maxAbsDelta(beforeMlp, afterMlp)
         assertTrue("MLP post-restart max weight delta too large: $maxDeltaMlp", maxDeltaMlp < 0.0005f)
         assertEquals(50001, mlp.stepCount)
     }
