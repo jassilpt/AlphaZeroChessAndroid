@@ -43,8 +43,16 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     override var stepCount: Int = 0
         private set
 
+    private var nativeHandle: Long = 0L
+    private var weightsDirtyFromNative: Boolean = false
+
+    @Synchronized
     override fun setStepCountForLoad(steps: Int) {
         stepCount = steps
+        weightsDirtyFromNative = false
+        if (nativeHandle != 0L) {
+            ResNetNative.syncWeightsToNative(nativeHandle, rawWeightArrays().toTypedArray(), steps, true)
+        }
     }
 
     private val rng = Random()
@@ -109,6 +117,11 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
 
     init {
         reset()
+        if (ResNetNative.isAvailable) {
+            nativeHandle = ResNetNative.createHandle()
+            ResNetNative.track(this, nativeHandle)
+            ResNetNative.syncWeightsToNative(nativeHandle, rawWeightArrays().toTypedArray(), 0, true)
+        }
     }
 
     private fun initArr(size: Int, std: Float): FloatArray {
@@ -120,6 +133,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     @Synchronized
     override fun reset() {
         stepCount = 0
+        weightsDirtyFromNative = false
         actionSteps.fill(0)
 
         wStem = initArr(C * C_IN * 9, sqrt(2.0 / (C_IN * 9)).toFloat())
@@ -143,19 +157,33 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         wv2 = initArr(V_HID, 0.04f)
         bv2 = FloatArray(1)
 
-        val weights = getWeightArrays()
+        val weights = rawWeightArrays()
         mArrs = weights.map { FloatArray(it.size) }
         vArrs = weights.map { FloatArray(it.size) }
         gradArrs = weights.map { FloatArray(it.size) }
+
+        if (nativeHandle != 0L) {
+            ResNetNative.syncWeightsToNative(nativeHandle, weights.toTypedArray(), 0, true)
+        }
     }
 
-    override fun getWeightArrays(): List<FloatArray> = listOf(
+    private fun rawWeightArrays(): List<FloatArray> = listOf(
         wStem, bStem,
         w1a, b1a, w1b, b1b,
         w2a, b2a, w2b, b2b,
         wPConv, bPConv, wp, bp,
         wVConv, bVConv, wv1, bv1, wv2, bv2
     )
+
+    @Synchronized
+    override fun getWeightArrays(): List<FloatArray> {
+        val raw = rawWeightArrays()
+        if (nativeHandle != 0L && weightsDirtyFromNative) {
+            ResNetNative.syncWeightsFromNative(nativeHandle, raw.toTypedArray())
+            weightsDirtyFromNative = false
+        }
+        return raw
+    }
 
     private fun decodePlanes(activeIndices: IntArray, dst: FloatArray) {
         dst.fill(0f)
@@ -341,7 +369,12 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
 
     @Synchronized
     override fun evaluate(state: ChessState, legalActions: IntArray): EvalResult {
-        decodePlanes(NeuralNet.encodeSparse(state), xBuf)
+        val active = NeuralNet.encodeSparse(state)
+        if (nativeHandle != 0L) {
+            val out = ResNetNative.evaluate(nativeHandle, active, legalActions)
+            return EvalResult(out[0], out.copyOfRange(1, out.size))
+        }
+        decodePlanes(active, xBuf)
 
         padPlanes(xBuf, C_IN, padX)
         conv3x3ForwardPadded(padX, C_IN, wStem, bStem, C, x0Buf, applyRelu = true)
@@ -412,6 +445,49 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     override fun trainBatch(batch: List<TrainingSample>, lr: Float): LossResult {
         val bs = batch.size
         if (bs == 0) return LossResult(0f, 0f)
+
+        if (nativeHandle != 0L) {
+            var totalActive = 0
+            var totalLegal = 0
+            for (s in batch) {
+                totalActive += s.activeIndices.size
+                totalLegal += s.legalActions.size
+            }
+            val flatActive = IntArray(totalActive)
+            val activeOffsets = IntArray(bs + 1)
+            val flatLegal = IntArray(totalLegal)
+            val legalOffsets = IntArray(bs + 1)
+            val flatTargetPi = FloatArray(totalLegal)
+            val targetZ = FloatArray(bs)
+
+            var aPos = 0
+            var lPos = 0
+            for (i in 0 until bs) {
+                val s = batch[i]
+                activeOffsets[i] = aPos
+                System.arraycopy(s.activeIndices, 0, flatActive, aPos, s.activeIndices.size)
+                aPos += s.activeIndices.size
+
+                legalOffsets[i] = lPos
+                System.arraycopy(s.legalActions, 0, flatLegal, lPos, s.legalActions.size)
+                System.arraycopy(s.targetPi, 0, flatTargetPi, lPos, s.legalActions.size)
+                lPos += s.legalActions.size
+
+                targetZ[i] = s.targetZ
+            }
+            activeOffsets[bs] = aPos
+            legalOffsets[bs] = lPos
+
+            val out = ResNetNative.trainBatch(
+                nativeHandle, bs,
+                flatActive, activeOffsets,
+                flatLegal, legalOffsets,
+                flatTargetPi, targetZ, lr
+            )
+            stepCount = out[2].toInt()
+            weightsDirtyFromNative = true
+            return LossResult(out[0], out[1])
+        }
 
         // Zero dense gradient buffers (indices 12 & 13 are wp & bp, cleared sparsely via touchedActionList)
         for (k in gradArrs.indices) {
@@ -635,9 +711,15 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     @Synchronized
     override fun cloneForInference(): ChessNet {
         val copy = ResNetChessNet(mode)
+        if (nativeHandle != 0L && copy.nativeHandle != 0L) {
+            ResNetNative.cloneState(nativeHandle, copy.nativeHandle)
+            copy.stepCount = stepCount
+            copy.weightsDirtyFromNative = true
+            return copy
+        }
         copy.stepCount = stepCount
         val src = getWeightArrays()
-        val dst = copy.getWeightArrays()
+        val dst = copy.rawWeightArrays()
         for (i in src.indices) {
             System.arraycopy(src[i], 0, dst[i], 0, src[i].size)
         }
@@ -668,12 +750,12 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         val mName = obj.optString("mode", mode.name)
         require(mName == mode.name) { "Model mode mismatch: expected ${mode.name}, got $mName" }
         reset()
-        stepCount = obj.optInt("stepCount", 0)
+        val loadedSteps = obj.optInt("stepCount", 0)
         val keys = arrayOf(
             "wStem", "bStem", "w1a", "b1a", "w1b", "b1b", "w2a", "b2a", "w2b", "b2b",
             "wPConv", "bPConv", "wp", "bp", "wVConv", "bVConv", "wv1", "bv1", "wv2", "bv2"
         )
-        val arrs = getWeightArrays()
+        val arrs = rawWeightArrays()
         for (i in keys.indices) {
             val ja = obj.getJSONArray(keys[i])
             val dst = arrs[i]
@@ -682,5 +764,6 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
             }
             for (j in 0 until dst.size) dst[j] = ja.getDouble(j).toFloat()
         }
+        setStepCountForLoad(loadedSteps)
     }
 }

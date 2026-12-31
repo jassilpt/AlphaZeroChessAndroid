@@ -23,8 +23,15 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Build Native Test Library (Linux JNI)
+        run: |
+          mkdir -p /tmp/native
+          g++ -O3 -ffast-math -std=c++17 -shared -fPIC \
+            -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+            app/src/main/cpp/resnet_native.cpp -o /tmp/native/libalphazero_native.so
+
       - name: Run Unit Tests
-        run: gradle testDebugUnitTest
+        run: gradle testDebugUnitTest -Dnative.lib.dir=/tmp/native
 
       - name: Build Debug APK
         run: gradle assembleDebug

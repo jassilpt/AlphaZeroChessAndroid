@@ -3,6 +3,7 @@ package com.jassilpt.alphazerochess
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.NeuralNet
 import com.jassilpt.alphazerochess.ai.ResNetChessNet
+import com.jassilpt.alphazerochess.ai.ResNetNative
 import com.jassilpt.alphazerochess.ai.TrainingSample
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
@@ -46,6 +47,9 @@ class ChessEngineTest {
 
     @Test
     fun resNetTrainAndCloneWorkCleanly() {
+        if (System.getProperty("native.lib.enabled") == "true") {
+            assertTrue("Expected native JNI library to load on CI", ResNetNative.isAvailable)
+        }
         val net = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
         val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
         val moves = ChessEngine.generateLegalMoves(state)

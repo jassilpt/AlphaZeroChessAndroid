@@ -16,6 +16,31 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-O3", "-ffast-math", "-std=c++17")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            val nativeDir = System.getProperty("native.lib.dir")
+            if (!nativeDir.isNullOrBlank()) {
+                it.systemProperty("java.library.path", nativeDir)
+                it.systemProperty("native.lib.enabled", "true")
+            }
+        }
     }
 
     signingConfigs {
