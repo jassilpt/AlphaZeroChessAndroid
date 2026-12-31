@@ -190,27 +190,23 @@ object TrainingManager {
                 var vLoss = curStats.lastValLoss
                 var pLoss = curStats.lastPolLoss
                 val warmupTarget = if (mode.isStandard8x8) 1000 else 400
-                val activeLr = when {
-                    nn.stepCount < 40000 -> 0.0008f
-                    nn.stepCount < 80000 -> 0.0004f
-                    else -> 0.0002f
-                }
+                val activeLr = learningRateFor(mode, nn.stepCount)
                 val note = if (buf.size < warmupTarget) {
                     "Warming up buffer (${buf.size}/$warmupTarget)..."
                 } else {
-                    "Training (LR=${String.format("%.4f", activeLr)})"
+                    "Training (LR=${formatLr(activeLr)})"
                 }
 
                 if (buf.size >= warmupTarget) {
                     var vSum = 0f
                     var pSum = 0f
                     val isResNet = (mode == BoardMode.STANDARD_8X8_RESNET)
-                    val iters = if (isResNet) 4 else 8
+                    val iters = 8
                     val batchSize = if (isResNet) 24 else 32
                     for (i in 0 until iters) {
                         if (isResNet) {
                             _uiState.value = _uiState.value.copy(
-                                statusNote = "Training ResNet (${i + 1}/$iters, LR=${String.format("%.4f", activeLr)})..."
+                                statusNote = "Training ResNet (${i + 1}/$iters, LR=${formatLr(activeLr)})..."
                             )
                         }
                         val batch = samplePrioritizedBatch(buf, decBuf, batchSize)
@@ -392,6 +388,23 @@ object TrainingManager {
         return nets[mode]!!.toJsonString()
     }
 
+    private fun learningRateFor(mode: BoardMode, steps: Int): Float = if (mode == BoardMode.STANDARD_8X8_RESNET) {
+        when {
+            steps < 25000 -> 0.0005f
+            steps < 60000 -> 0.00025f
+            else -> 0.00015f
+        }
+    } else {
+        when {
+            steps < 40000 -> 0.0008f
+            steps < 80000 -> 0.0004f
+            else -> 0.0002f
+        }
+    }
+
+    private fun formatLr(lr: Float): String =
+        String.format(java.util.Locale.US, "%.5f", lr).trimEnd('0').trimEnd('.')
+
     fun buildTrainingReport(): String {
         val s = _uiState.value
         val matePct = if (s.totalGames > 0) (s.decisiveGames * 100f / s.totalGames) else 0f
@@ -405,11 +418,7 @@ object TrainingManager {
         val recentStrength = s.strengthHistory.takeLast(5).joinToString(" → ") { "${it.toInt()}%" }
         val recentLoss = s.lossHistory.takeLast(5).joinToString(" → ") { String.format("%.2f", it) }
 
-        val activeLr = when {
-            s.trainingSteps < 40000 -> "0.0008"
-            s.trainingSteps < 80000 -> "0.0004"
-            else -> "0.0002"
-        }
+        val activeLr = formatLr(learningRateFor(s.mode, s.trainingSteps))
 
         return buildString {
             appendLine("📊 AlphaZero Chess Report Card")
