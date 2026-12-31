@@ -100,6 +100,8 @@ object TrainingManager {
         for (mode in BoardMode.entries) {
             val stats = BrainStorage.loadBrain(ctx, nets[mode]!!)
             persistedStats[mode] = stats
+            buffers[mode]!!.clear()
+            buffers[mode]!!.addAll(BrainStorage.loadReplayBuffer(ctx, mode))
             decisiveBuffers[mode]!!.clear()
             decisiveBuffers[mode]!!.addAll(BrainStorage.loadDecisiveBuffer(ctx, mode))
         }
@@ -284,8 +286,9 @@ object TrainingManager {
                 if (newTotalGames % 5 == 0) {
                     BrainStorage.saveBrain(appCtx, nn, curStats)
                 }
-                if (newTotalGames % 10 == 0 && decBuf.isNotEmpty()) {
-                    BrainStorage.saveDecisiveBuffer(appCtx, mode, decBuf)
+                if (newTotalGames % 10 == 0) {
+                    if (buf.isNotEmpty()) BrainStorage.saveReplayBuffer(appCtx, mode, buf)
+                    if (decBuf.isNotEmpty()) BrainStorage.saveDecisiveBuffer(appCtx, mode, decBuf)
                 }
 
                 val pvs = if (newTotalGames % 3 == 0) {
@@ -329,6 +332,7 @@ object TrainingManager {
         val mode = _uiState.value.mode
         val stats = persistedStats[mode] ?: PersistedStats()
         BrainStorage.saveBrain(ctx.applicationContext, nets[mode]!!, stats)
+        BrainStorage.saveReplayBuffer(ctx.applicationContext, mode, buffers[mode]!!)
         BrainStorage.saveDecisiveBuffer(ctx.applicationContext, mode, decisiveBuffers[mode]!!)
         _uiState.value = _uiState.value.copy(isTraining = false)
     }

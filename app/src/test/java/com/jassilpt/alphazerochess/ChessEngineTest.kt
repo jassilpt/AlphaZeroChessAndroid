@@ -77,6 +77,33 @@ class ChessEngineTest {
     }
 
     @Test
+    fun postRestartAdamHasNoWeightShock() {
+        val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
+        val moves = ChessEngine.generateLegalMoves(state)
+        val legalActions = moves.map { ChessEngine.moveToAction(it, state.turn, state.mode) }.toIntArray()
+        val pi = FloatArray(legalActions.size) { 1f / legalActions.size }
+        val sample = TrainingSample(NeuralNet.encodeSparse(state), legalActions, pi, 0.5f)
+
+        val resNet = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
+        resNet.setStepCountForLoad(50000)
+        val beforeRes = resNet.getWeightArrays()[0].copyOf()
+        resNet.trainBatch(listOf(sample, sample), lr = 0.0005f)
+        val afterRes = resNet.getWeightArrays()[0]
+        val maxDeltaRes = beforeRes.indices.maxOf { kotlin.math.abs(afterRes[it] - beforeRes[it]) }
+        assertTrue("ResNet post-restart max weight delta too large: $maxDeltaRes", maxDeltaRes < 0.0005f)
+        assertEquals(50001, resNet.stepCount)
+
+        val mlp = NeuralNet(BoardMode.STANDARD_8X8)
+        mlp.setStepCountForLoad(50000)
+        val beforeMlp = mlp.getWeightArrays()[0].copyOf()
+        mlp.trainBatch(listOf(sample, sample), lr = 0.0005f)
+        val afterMlp = mlp.getWeightArrays()[0]
+        val maxDeltaMlp = beforeMlp.indices.maxOf { kotlin.math.abs(afterMlp[it] - beforeMlp[it]) }
+        assertTrue("MLP post-restart max weight delta too large: $maxDeltaMlp", maxDeltaMlp < 0.0005f)
+        assertEquals(50001, mlp.stepCount)
+    }
+
+    @Test
     fun benchmarkRunsCleanly() {
         val nn5 = NeuralNet(BoardMode.MINI_5X5)
         val report5 = com.jassilpt.alphazerochess.ai.Benchmarks.runFullBenchmark(nn5, null, gamesPerLevel = 2)

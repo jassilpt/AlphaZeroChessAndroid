@@ -145,10 +145,33 @@ object BrainStorage {
     private fun decisiveFile(ctx: Context, mode: BoardMode) =
         File(ctx.filesDir, "decisive_${mode.name.lowercase()}.bin")
 
+    private fun replayFile(ctx: Context, mode: BoardMode) =
+        File(ctx.filesDir, "replay_${mode.name.lowercase()}.bin")
+
     fun saveDecisiveBuffer(ctx: Context, mode: BoardMode, samples: List<com.jassilpt.alphazerochess.ai.TrainingSample>) {
+        saveSamplesToFile(decisiveFile(ctx, mode), samples, maxCount = 4000)
+    }
+
+    fun loadDecisiveBuffer(ctx: Context, mode: BoardMode): ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample> {
+        return loadSamplesFromFile(decisiveFile(ctx, mode))
+    }
+
+    fun saveReplayBuffer(ctx: Context, mode: BoardMode, samples: List<com.jassilpt.alphazerochess.ai.TrainingSample>) {
+        saveSamplesToFile(replayFile(ctx, mode), samples, maxCount = 4000)
+    }
+
+    fun loadReplayBuffer(ctx: Context, mode: BoardMode): ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample> {
+        return loadSamplesFromFile(replayFile(ctx, mode))
+    }
+
+    private fun saveSamplesToFile(
+        f: File,
+        samples: List<com.jassilpt.alphazerochess.ai.TrainingSample>,
+        maxCount: Int
+    ) {
         try {
-            val toSave = samples.takeLast(4000)
-            DataOutputStream(BufferedOutputStream(decisiveFile(ctx, mode).outputStream(), 32768)).use { out ->
+            val toSave = samples.takeLast(maxCount)
+            DataOutputStream(BufferedOutputStream(f.outputStream(), 32768)).use { out ->
                 out.writeInt(toSave.size)
                 for (s in toSave) {
                     out.writeFloat(s.targetZ)
@@ -165,10 +188,9 @@ object BrainStorage {
         }
     }
 
-    fun loadDecisiveBuffer(ctx: Context, mode: BoardMode): ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample> {
+    private fun loadSamplesFromFile(f: File): ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample> {
         val out = ArrayList<com.jassilpt.alphazerochess.ai.TrainingSample>()
         try {
-            val f = decisiveFile(ctx, mode)
             if (!f.exists()) return out
             DataInputStream(BufferedInputStream(f.inputStream(), 32768)).use { inp ->
                 val count = inp.readInt()
@@ -195,6 +217,7 @@ object BrainStorage {
         brainBinFile(ctx, mode).delete()
         brainJsonFile(ctx, mode).delete()
         decisiveFile(ctx, mode).delete()
+        replayFile(ctx, mode).delete()
         statsFile(ctx, mode).delete()
     }
 }

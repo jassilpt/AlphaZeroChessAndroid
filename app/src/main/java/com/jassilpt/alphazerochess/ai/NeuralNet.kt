@@ -53,8 +53,11 @@ class NeuralNet(override val mode: BoardMode) : ChessNet {
     override var stepCount: Int = 0
         private set
 
+    private var sessionSteps: Int = 0
+
     override fun setStepCountForLoad(steps: Int) {
         stepCount = steps
+        sessionSteps = 0
     }
 
     private val rng = Random()
@@ -89,6 +92,7 @@ class NeuralNet(override val mode: BoardMode) : ChessNet {
     @Synchronized
     override fun reset() {
         stepCount = 0
+        sessionSteps = 0
         w1 = initWeights(h1Dim * inDim, sqrt(2.0 / inDim).toFloat())
         b1 = FloatArray(h1Dim)
         w2 = initWeights(h2Dim * h1Dim, sqrt(2.0 / h1Dim).toFloat())
@@ -345,19 +349,25 @@ class NeuralNet(override val mode: BoardMode) : ChessNet {
         }
 
         stepCount++
-        val b1Corr = 1f - 0.9.pow(stepCount).toFloat()
-        val b2Corr = 1f - 0.999.pow(stepCount).toFloat()
+        sessionSteps++
+        val effLr = if (stepCount > sessionSteps && sessionSteps <= 64) {
+            lr * (sessionSteps / 64f)
+        } else {
+            lr
+        }
+        val b1Corr = 1f - 0.9.pow(sessionSteps).toFloat()
+        val b2Corr = 1f - 0.999.pow(sessionSteps).toFloat()
 
-        adamUpdate(w1, gw1, mw1, vw1, lr, 1e-4f, b1Corr, b2Corr)
-        adamUpdate(b1, gb1, mb1, vb1, lr, 0f, b1Corr, b2Corr)
-        adamUpdate(w2, gw2, mw2, vw2, lr, 1e-4f, b1Corr, b2Corr)
-        adamUpdate(b2, gb2, mb2, vb2, lr, 0f, b1Corr, b2Corr)
-        adamUpdate(wp, gwp, mwp, vwp, lr, 1e-4f, b1Corr, b2Corr)
-        adamUpdate(bp, gbp, mbp, vbp, lr, 0f, b1Corr, b2Corr)
-        adamUpdate(wv1, gwv1, mwv1, vwv1, lr, 1e-4f, b1Corr, b2Corr)
-        adamUpdate(bv1, gbv1, mbv1, vbv1, lr, 0f, b1Corr, b2Corr)
-        adamUpdate(wv2, gwv2, mwv2, vwv2, lr, 1e-4f, b1Corr, b2Corr)
-        adamUpdate(bv2, gbv2, mbv2, vbv2, lr, 0f, b1Corr, b2Corr)
+        adamUpdate(w1, gw1, mw1, vw1, effLr, 1e-4f, b1Corr, b2Corr)
+        adamUpdate(b1, gb1, mb1, vb1, effLr, 0f, b1Corr, b2Corr)
+        adamUpdate(w2, gw2, mw2, vw2, effLr, 1e-4f, b1Corr, b2Corr)
+        adamUpdate(b2, gb2, mb2, vb2, effLr, 0f, b1Corr, b2Corr)
+        adamUpdate(wp, gwp, mwp, vwp, effLr, 1e-4f, b1Corr, b2Corr)
+        adamUpdate(bp, gbp, mbp, vbp, effLr, 0f, b1Corr, b2Corr)
+        adamUpdate(wv1, gwv1, mwv1, vwv1, effLr, 1e-4f, b1Corr, b2Corr)
+        adamUpdate(bv1, gbv1, mbv1, vbv1, effLr, 0f, b1Corr, b2Corr)
+        adamUpdate(wv2, gwv2, mwv2, vwv2, effLr, 1e-4f, b1Corr, b2Corr)
+        adamUpdate(bv2, gbv2, mbv2, vbv2, effLr, 0f, b1Corr, b2Corr)
 
         return LossResult(totalVLoss / bs, totalPLoss / bs)
     }

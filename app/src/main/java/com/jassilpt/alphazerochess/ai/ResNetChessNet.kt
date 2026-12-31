@@ -43,12 +43,14 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     override var stepCount: Int = 0
         private set
 
+    private var sessionSteps: Int = 0
     private var nativeHandle: Long = 0L
     private var weightsDirtyFromNative: Boolean = false
 
     @Synchronized
     override fun setStepCountForLoad(steps: Int) {
         stepCount = steps
+        sessionSteps = 0
         weightsDirtyFromNative = false
         if (nativeHandle != 0L) {
             ResNetNative.syncWeightsToNative(nativeHandle, rawWeightArrays().toTypedArray(), steps, true)
@@ -133,6 +135,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
     @Synchronized
     override fun reset() {
         stepCount = 0
+        sessionSteps = 0
         weightsDirtyFromNative = false
         actionSteps.fill(0)
 
@@ -647,8 +650,14 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         }
 
         stepCount++
-        val b1Corr = 1f - 0.9.pow(stepCount).toFloat()
-        val b2Corr = 1f - 0.999.pow(stepCount).toFloat()
+        sessionSteps++
+        val effLr = if (stepCount > sessionSteps && sessionSteps <= 64) {
+            lr * (sessionSteps / 64f)
+        } else {
+            lr
+        }
+        val b1Corr = 1f - 0.9.pow(sessionSteps).toFloat()
+        val b2Corr = 1f - 0.999.pow(sessionSteps).toFloat()
 
         val weights = getWeightArrays()
         val isWeight = booleanArrayOf(
@@ -657,7 +666,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
         )
         for (k in weights.indices) {
             if (k == 12 || k == 13) continue // Sparse Adam on wp & bp below
-            adamUpdate(weights[k], gradArrs[k], mArrs[k], vArrs[k], lr, if (isWeight[k]) 1e-4f else 0f, b1Corr, b2Corr)
+            adamUpdate(weights[k], gradArrs[k], mArrs[k], vArrs[k], effLr, if (isWeight[k]) 1e-4f else 0f, b1Corr, b2Corr)
         }
 
         // Sparse Adam update for touched policy head actions & immediate gradient cleanup
@@ -673,7 +682,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
             if (gbVal > 1f) gbVal = 1f else if (gbVal < -1f) gbVal = -1f
             mBp[a] = 0.9f * mBp[a] + 0.1f * gbVal
             vBp[a] = 0.999f * vBp[a] + 0.001f * gbVal * gbVal
-            bp[a] -= lr * (mBp[a] / ab1) / (sqrt((vBp[a] / ab2).toDouble()).toFloat() + 1e-8f)
+            bp[a] -= effLr * (mBp[a] / ab1) / (sqrt((vBp[a] / ab2).toDouble()).toFloat() + 1e-8f)
             gbp[a] = 0f
 
             val off = a * P_FLAT
@@ -683,7 +692,7 @@ class ResNetChessNet(override val mode: BoardMode = BoardMode.STANDARD_8X8_RESNE
                 if (gwVal > 1f) gwVal = 1f else if (gwVal < -1f) gwVal = -1f
                 mWp[pIdx] = 0.9f * mWp[pIdx] + 0.1f * gwVal
                 vWp[pIdx] = 0.999f * vWp[pIdx] + 0.001f * gwVal * gwVal
-                wp[pIdx] -= lr * (mWp[pIdx] / ab1) / (sqrt((vWp[pIdx] / ab2).toDouble()).toFloat() + 1e-8f)
+                wp[pIdx] -= effLr * (mWp[pIdx] / ab1) / (sqrt((vWp[pIdx] / ab2).toDouble()).toFloat() + 1e-8f)
                 gwp[pIdx] = 0f
             }
             touchedActionFlags[a] = false

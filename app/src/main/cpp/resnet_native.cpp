@@ -51,6 +51,7 @@ constexpr bool IS_WEIGHT[NUM_WEIGHT_ARRS] = {
 struct ResNetEngine {
     std::mutex mtx;
     int stepCount = 0;
+    int sessionSteps = 0;
 
     std::vector<float> weights[NUM_WEIGHT_ARRS];
     std::vector<float> mArrs[NUM_WEIGHT_ARRS];
@@ -105,6 +106,7 @@ struct ResNetEngine {
 
     void resetMoments() {
         stepCount = 0;
+        sessionSteps = 0;
         std::fill(actionSteps.begin(), actionSteps.end(), 0);
         for (int i = 0; i < NUM_WEIGHT_ARRS; ++i) {
             std::fill(mArrs[i].begin(), mArrs[i].end(), 0.0f);
@@ -842,15 +844,19 @@ Java_com_jassilpt_alphazerochess_ai_ResNetNative_trainBatch(
     }
 
     eng->stepCount++;
-    const float b1Corr = static_cast<float>(1.0 - std::pow(0.9, eng->stepCount));
-    const float b2Corr = static_cast<float>(1.0 - std::pow(0.999, eng->stepCount));
+    eng->sessionSteps++;
+    const float effLr = (eng->stepCount > eng->sessionSteps && eng->sessionSteps <= 64)
+        ? (lr * (static_cast<float>(eng->sessionSteps) / 64.0f))
+        : lr;
+    const float b1Corr = static_cast<float>(1.0 - std::pow(0.9, eng->sessionSteps));
+    const float b2Corr = static_cast<float>(1.0 - std::pow(0.999, eng->sessionSteps));
 
     for (int k = 0; k < NUM_WEIGHT_ARRS; ++k) {
         if (k == 12 || k == 13) continue;
         adamUpdate(
             eng->weights[k].data(), eng->gradArrs[k].data(),
             eng->mArrs[k].data(), eng->vArrs[k].data(),
-            WEIGHT_SIZES[k], lr, IS_WEIGHT[k] ? 1e-4f : 0.0f, b1Corr, b2Corr
+            WEIGHT_SIZES[k], effLr, IS_WEIGHT[k] ? 1e-4f : 0.0f, b1Corr, b2Corr
         );
     }
 
@@ -873,7 +879,7 @@ Java_com_jassilpt_alphazerochess_ai_ResNetNative_trainBatch(
         else if (gbVal < -1.0f) gbVal = -1.0f;
         mBp[a] = 0.9f * mBp[a] + 0.1f * gbVal;
         vBp[a] = 0.999f * vBp[a] + 0.001f * gbVal * gbVal;
-        bpMut[a] -= lr * (mBp[a] / ab1) / (std::sqrt(vBp[a] / ab2) + 1e-8f);
+        bpMut[a] -= effLr * (mBp[a] / ab1) / (std::sqrt(vBp[a] / ab2) + 1e-8f);
         gbp[a] = 0.0f;
 
         const int off = a * P_FLAT;
@@ -884,7 +890,7 @@ Java_com_jassilpt_alphazerochess_ai_ResNetNative_trainBatch(
             else if (gwVal < -1.0f) gwVal = -1.0f;
             mWp[pIdx] = 0.9f * mWp[pIdx] + 0.1f * gwVal;
             vWp[pIdx] = 0.999f * vWp[pIdx] + 0.001f * gwVal * gwVal;
-            wpMut[pIdx] -= lr * (mWp[pIdx] / ab1) / (std::sqrt(vWp[pIdx] / ab2) + 1e-8f);
+            wpMut[pIdx] -= effLr * (mWp[pIdx] / ab1) / (std::sqrt(vWp[pIdx] / ab2) + 1e-8f);
             gwp[pIdx] = 0.0f;
         }
         eng->touchedFlags[a] = 0;
