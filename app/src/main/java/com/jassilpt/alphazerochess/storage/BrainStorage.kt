@@ -1,7 +1,7 @@
 package com.jassilpt.alphazerochess.storage
 
 import android.content.Context
-import com.jassilpt.alphazerochess.ai.NeuralNet
+import com.jassilpt.alphazerochess.ai.ChessNet
 import com.jassilpt.alphazerochess.engine.BoardMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,7 +40,7 @@ object BrainStorage {
     private fun statsFile(ctx: Context, mode: BoardMode) =
         File(ctx.filesDir, "stats_${mode.name.lowercase()}.json")
 
-    fun saveBrain(ctx: Context, nn: NeuralNet, stats: PersistedStats) {
+    fun saveBrain(ctx: Context, nn: ChessNet, stats: PersistedStats) {
         try {
             saveBinaryWeights(brainBinFile(ctx, nn.mode), nn)
             val obj = JSONObject().apply {
@@ -66,7 +66,7 @@ object BrainStorage {
         }
     }
 
-    fun loadBrain(ctx: Context, nn: NeuralNet): PersistedStats {
+    fun loadBrain(ctx: Context, nn: ChessNet): PersistedStats {
         try {
             val binFile = brainBinFile(ctx, nn.mode)
             val jsonFile = brainJsonFile(ctx, nn.mode)
@@ -114,23 +114,21 @@ object BrainStorage {
         return PersistedStats()
     }
 
-    private fun saveBinaryWeights(file: File, nn: NeuralNet) {
+    private fun saveBinaryWeights(file: File, nn: ChessNet) {
         DataOutputStream(BufferedOutputStream(file.outputStream(), 32768)).use { out ->
             out.writeInt(nn.stepCount)
-            val arrays = listOf(nn.w1, nn.b1, nn.w2, nn.b2, nn.wp, nn.bp, nn.wv1, nn.bv1, nn.wv2, nn.bv2)
-            for (arr in arrays) {
+            for (arr in nn.getWeightArrays()) {
                 out.writeInt(arr.size)
                 for (v in arr) out.writeFloat(v)
             }
         }
     }
 
-    private fun loadBinaryWeights(file: File, nn: NeuralNet) {
+    private fun loadBinaryWeights(file: File, nn: ChessNet) {
         DataInputStream(BufferedInputStream(file.inputStream(), 32768)).use { inp ->
             val steps = inp.readInt()
             nn.reset()
-            val arrays = listOf(nn.w1, nn.b1, nn.w2, nn.b2, nn.wp, nn.bp, nn.wv1, nn.bv1, nn.wv2, nn.bv2)
-            for (arr in arrays) {
+            for (arr in nn.getWeightArrays()) {
                 val len = inp.readInt()
                 for (i in 0 until len) {
                     val v = inp.readFloat()

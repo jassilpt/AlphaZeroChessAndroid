@@ -30,17 +30,30 @@ data class LossResult(
     val polLoss: Float
 )
 
-class NeuralNet(val mode: BoardMode) {
+interface ChessNet {
+    val mode: BoardMode
+    val stepCount: Int
+    fun setStepCountForLoad(steps: Int)
+    fun reset()
+    fun evaluate(state: ChessState, legalActions: IntArray): EvalResult
+    fun trainBatch(batch: List<TrainingSample>, lr: Float = 0.0015f): LossResult
+    fun cloneForInference(): ChessNet
+    fun getWeightArrays(): List<FloatArray>
+    fun toJsonString(): String
+    fun fromJsonString(jsonStr: String)
+}
+
+class NeuralNet(override val mode: BoardMode) : ChessNet {
     val inDim = mode.nnInputSize
     val h1Dim = if (mode == BoardMode.MINI_5X5) 128 else 192
     val h2Dim = if (mode == BoardMode.MINI_5X5) 96 else 128
     val polDim = mode.numActions
     val valDim = if (mode == BoardMode.MINI_5X5) 32 else 48
 
-    var stepCount: Int = 0
+    override var stepCount: Int = 0
         private set
 
-    fun setStepCountForLoad(steps: Int) {
+    override fun setStepCountForLoad(steps: Int) {
         stepCount = steps
     }
 
@@ -74,7 +87,7 @@ class NeuralNet(val mode: BoardMode) {
     }
 
     @Synchronized
-    fun reset() {
+    override fun reset() {
         stepCount = 0
         w1 = initWeights(h1Dim * inDim, sqrt(2.0 / inDim).toFloat())
         b1 = FloatArray(h1Dim)
@@ -124,7 +137,7 @@ class NeuralNet(val mode: BoardMode) {
                 active.add(plane * numSq + cSq)
             }
 
-            if (state.mode == BoardMode.STANDARD_8X8) {
+            if (state.mode.isStandard8x8) {
                 val base = 12 * numSq
                 val cr = state.castlingRights
                 if (turn == 1) {
@@ -144,7 +157,7 @@ class NeuralNet(val mode: BoardMode) {
     }
 
     @Synchronized
-    fun evaluate(state: ChessState, legalActions: IntArray): EvalResult {
+    override fun evaluate(state: ChessState, legalActions: IntArray): EvalResult {
         val active = encodeSparse(state)
         val h1 = FloatArray(h1Dim)
         for (i in 0 until h1Dim) {
@@ -201,7 +214,7 @@ class NeuralNet(val mode: BoardMode) {
     }
 
     @Synchronized
-    fun trainBatch(batch: List<TrainingSample>, lr: Float = 0.0015f): LossResult {
+    override fun trainBatch(batch: List<TrainingSample>, lr: Float): LossResult {
         val bs = batch.size
         if (bs == 0) return LossResult(0f, 0f)
 
@@ -365,8 +378,11 @@ class NeuralNet(val mode: BoardMode) {
         }
     }
 
+    override fun getWeightArrays(): List<FloatArray> =
+        listOf(w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2)
+
     @Synchronized
-    fun cloneForInference(): NeuralNet {
+    override fun cloneForInference(): ChessNet {
         val copy = NeuralNet(mode)
         copy.stepCount = stepCount
         copy.w1 = w1.copyOf(); copy.b1 = b1.copyOf()
@@ -378,7 +394,7 @@ class NeuralNet(val mode: BoardMode) {
     }
 
     @Synchronized
-    fun toJsonString(): String {
+    override fun toJsonString(): String {
         val obj = JSONObject()
         obj.put("mode", mode.name)
         obj.put("stepCount", stepCount)
@@ -396,7 +412,7 @@ class NeuralNet(val mode: BoardMode) {
     }
 
     @Synchronized
-    fun fromJsonString(jsonStr: String) {
+    override fun fromJsonString(jsonStr: String) {
         val obj = JSONObject(jsonStr)
         val mName = obj.optString("mode", mode.name)
         require(mName == mode.name) { "Model mode mismatch: expected ${mode.name}, got $mName" }

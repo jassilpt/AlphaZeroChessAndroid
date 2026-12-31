@@ -62,7 +62,7 @@ object MCTS {
     }
 
     fun search(
-        nn: NeuralNet,
+        nn: ChessNet,
         rootState: ChessState,
         iterations: Int,
         addDirichletNoise: Boolean = false,

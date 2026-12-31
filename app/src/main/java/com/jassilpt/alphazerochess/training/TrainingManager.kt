@@ -2,8 +2,10 @@ package com.jassilpt.alphazerochess.training
 
 import android.content.Context
 import com.jassilpt.alphazerochess.ai.Benchmarks
+import com.jassilpt.alphazerochess.ai.ChessNet
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.NeuralNet
+import com.jassilpt.alphazerochess.ai.ResNetChessNet
 import com.jassilpt.alphazerochess.ai.TrainingSample
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
@@ -26,6 +28,8 @@ import java.util.Random
 data class TrainerUiState(
     val mode: BoardMode = BoardMode.MINI_5X5,
     val isTraining: Boolean = false,
+    val isDistilling: Boolean = false,
+    val mlpSteps: Int = 0,
     val mctsDepth: Int = 25,
     val totalGames: Int = 0,
     val decisiveGames: Int = 0,
@@ -57,20 +61,23 @@ object TrainingManager {
     private var trainingJob: Job? = null
     private val rng = Random()
 
-    private val nets = mapOf(
+    private val nets: Map<BoardMode, ChessNet> = mapOf(
         BoardMode.MINI_5X5 to NeuralNet(BoardMode.MINI_5X5),
-        BoardMode.STANDARD_8X8 to NeuralNet(BoardMode.STANDARD_8X8)
+        BoardMode.STANDARD_8X8 to NeuralNet(BoardMode.STANDARD_8X8),
+        BoardMode.STANDARD_8X8_RESNET to ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
     )
     private val buffers = mapOf(
         BoardMode.MINI_5X5 to ArrayList<TrainingSample>(),
-        BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>()
+        BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>(),
+        BoardMode.STANDARD_8X8_RESNET to ArrayList<TrainingSample>()
     )
     // Separate prioritized buffer for decisive (checkmate) games so draws don't drown out +1/-1 signals
     private val decisiveBuffers = mapOf(
         BoardMode.MINI_5X5 to ArrayList<TrainingSample>(),
-        BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>()
+        BoardMode.STANDARD_8X8 to ArrayList<TrainingSample>(),
+        BoardMode.STANDARD_8X8_RESNET to ArrayList<TrainingSample>()
     )
-    private val pastCheckpoints = mutableMapOf<BoardMode, NeuralNet?>()
+    private val pastCheckpoints = mutableMapOf<BoardMode, ChessNet?>()
     private val persistedStats = mutableMapOf<BoardMode, PersistedStats>()
 
     @Volatile
@@ -100,10 +107,10 @@ object TrainingManager {
         refreshUiFromMode(_uiState.value.mode)
     }
 
-    fun getNet(mode: BoardMode): NeuralNet = nets[mode]!!
+    fun getNet(mode: BoardMode): ChessNet = nets[mode]!!
 
     fun switchMode(mode: BoardMode) {
-        if (_uiState.value.isTraining) return
+        if (_uiState.value.isTraining || _uiState.value.isDistilling) return
         refreshUiFromMode(mode)
     }
 
@@ -122,6 +129,7 @@ object TrainingManager {
         val pvs = Benchmarks.probeEmergentPieceValues(nn)
         _uiState.value = _uiState.value.copy(
             mode = mode,
+            mlpSteps = nets[BoardMode.STANDARD_8X8]?.stepCount ?: 0,
             totalGames = stats.totalGames,
             decisiveGames = stats.decisiveGames,
             trainingSteps = nn.stepCount,
@@ -142,12 +150,13 @@ object TrainingManager {
             lossHistory = stats.lossHistory,
             emergentPieceValues = pvs,
             liveState = ChessEngine.createInitialState(mode),
-            liveEval = 0f
+            liveEval = 0f,
+            statusNote = ""
         )
     }
 
     fun startTraining(ctx: Context, onProgressUpdate: ((TrainerUiState) -> Unit)? = null) {
-        if (trainingJob?.isActive == true) return
+        if (trainingJob?.isActive == true || _uiState.value.isDistilling) return
         init(ctx)
         val appCtx = ctx.applicationContext
         val mode = _uiState.value.mode
@@ -180,7 +189,7 @@ object TrainingManager {
 
                 var vLoss = curStats.lastValLoss
                 var pLoss = curStats.lastPolLoss
-                val warmupTarget = if (mode == BoardMode.STANDARD_8X8) 1000 else 400
+                val warmupTarget = if (mode.isStandard8x8) 1000 else 400
                 val activeLr = when {
                     nn.stepCount < 40000 -> 0.0008f
                     nn.stepCount < 80000 -> 0.0004f
@@ -422,6 +431,127 @@ object TrainingManager {
         }
     }
 
+    fun distillResNetFromMlp(ctx: Context) {
+        if (_uiState.value.isTraining || _uiState.value.isDistilling) return
+        val appCtx = ctx.applicationContext
+        scope.launch {
+            init(appCtx)
+            val teacher = nets[BoardMode.STANDARD_8X8]!!
+            val student = nets[BoardMode.STANDARD_8X8_RESNET]!!
+            if (teacher.stepCount == 0) return@launch
+
+            _uiState.value = _uiState.value.copy(
+                isDistilling = true,
+                statusNote = "Collecting 1024 positions from 8×8 MLP..."
+            )
+
+            val distillSamples = ArrayList<TrainingSample>(1200)
+            // Reuse saved decisive samples from MLP if available
+            val mlpDec = decisiveBuffers[BoardMode.STANDARD_8X8]!!
+            if (mlpDec.isNotEmpty()) {
+                val take = minOf(300, mlpDec.size)
+                for (i in 0 until take) {
+                    distillSamples.add(mlpDec[rng.nextInt(mlpDec.size)])
+                }
+            }
+
+            // Generate diverse opening/middlegame/endgame states and query Teacher MLP
+            while (distillSamples.size < 1024) {
+                var st = if (rng.nextFloat() < 0.25f) {
+                    ChessEngine.createRandomEndgameState(BoardMode.STANDARD_8X8_RESNET, rng)
+                } else {
+                    ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
+                }
+                for (ply in 0 until 28) {
+                    val legal = ChessEngine.generateLegalMoves(st)
+                    if (ChessEngine.getGameResult(st, 1, legal) != null) break
+                    val actions = IntArray(legal.size) {
+                        ChessEngine.moveToAction(legal[it], st.turn, st.mode)
+                    }
+                    val ev = teacher.evaluate(st, actions)
+                    distillSamples.add(
+                        TrainingSample(
+                            activeIndices = NeuralNet.encodeSparse(st),
+                            legalActions = actions,
+                            targetPi = ev.priors,
+                            targetZ = ev.value
+                        )
+                    )
+                    if (distillSamples.size >= 1024) break
+
+                    // Pick move using teacher priors + randomness so positions cover real play
+                    val r = rng.nextFloat()
+                    var cum = 0f
+                    var nextMove = legal.last()
+                    for (i in ev.priors.indices) {
+                        cum += ev.priors[i]
+                        if (r <= cum) { nextMove = legal[i]; break }
+                    }
+                    st = ChessEngine.applyMove(st, nextMove)
+                }
+                if (distillSamples.size % 128 == 0) {
+                    _uiState.value = _uiState.value.copy(
+                        statusNote = "Sampling teacher (${distillSamples.size}/1024)..."
+                    )
+                }
+                yield()
+            }
+
+            // Add into ResNet's replay buffer too
+            val resBuf = buffers[BoardMode.STANDARD_8X8_RESNET]!!
+            for (s in distillSamples) {
+                if (resBuf.size >= 15000) resBuf.removeAt(0)
+                resBuf.add(s)
+            }
+
+            val totalSteps = 128
+            var lastV = 0f
+            var lastP = 0f
+            for (step in 1..totalSteps) {
+                val batch = ArrayList<TrainingSample>(32)
+                for (j in 0 until 32) batch.add(distillSamples[rng.nextInt(distillSamples.size)])
+                val loss = student.trainBatch(batch, lr = 0.001f)
+                lastV = loss.valLoss
+                lastP = loss.polLoss
+                if (step % 8 == 0 || step == totalSteps) {
+                    _uiState.value = _uiState.value.copy(
+                        trainingSteps = student.stepCount,
+                        bufferSize = resBuf.size,
+                        lastValLoss = lastV,
+                        lastPolLoss = lastP,
+                        statusNote = "Distilling into ResNet ($step/$totalSteps)..."
+                    )
+                    yield()
+                }
+            }
+
+            _uiState.value = _uiState.value.copy(statusNote = "Running initial ResNet benchmark...")
+            val report = Benchmarks.runFullBenchmark(student, null, gamesPerLevel = 6)
+            val cur = persistedStats[BoardMode.STANDARD_8X8_RESNET] ?: PersistedStats()
+            val updatedStats = cur.copy(
+                strengthPercent = report.strengthPercent,
+                estimatedElo = report.estimatedElo,
+                winRateVsRandom = report.vsRandom.winRate,
+                winRateVsGreedy = report.vsGreedy.winRate,
+                winRateVsTactical = report.vsTactical.winRate,
+                wdlRandom = report.vsRandom.shortSummary(),
+                wdlGreedy = report.vsGreedy.shortSummary(),
+                wdlTactical = report.vsTactical.shortSummary(),
+                lastValLoss = lastV,
+                lastPolLoss = lastP,
+                strengthHistory = (cur.strengthHistory + report.strengthPercent).takeLast(100),
+                lossHistory = (cur.lossHistory + (lastV + lastP)).takeLast(100)
+            )
+            persistedStats[BoardMode.STANDARD_8X8_RESNET] = updatedStats
+            BrainStorage.saveBrain(appCtx, student, updatedStats)
+            refreshUiFromMode(BoardMode.STANDARD_8X8_RESNET)
+            _uiState.value = _uiState.value.copy(
+                isDistilling = false,
+                statusNote = "Inherited 8×8 MLP knowledge! Ready to train."
+            )
+        }
+    }
+
     private data class PlyRecord(
         val active: IntArray,
         val legalActions: IntArray,
@@ -431,7 +561,7 @@ object TrainingManager {
     )
 
     private suspend fun playOneSelfPlayGame(
-        nn: NeuralNet,
+        nn: ChessNet,
         buf: ArrayList<TrainingSample>,
         decBuf: ArrayList<TrainingSample>,
         maxBuf: Int,
@@ -471,7 +601,7 @@ object TrainingManager {
                 )
             )
 
-            val tempPlies = if (nn.mode == BoardMode.STANDARD_8X8) 26 else 12
+            val tempPlies = if (nn.mode.isStandard8x8) 26 else 12
             val chosenMove: ChessMove = if (state.ply < tempPlies) {
                 val r = rng.nextFloat()
                 var cum = 0f

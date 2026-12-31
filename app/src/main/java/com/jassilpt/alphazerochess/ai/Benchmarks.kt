@@ -32,8 +32,8 @@ object Benchmarks {
     private val TEST_BOT_PIECE_VALUES = intArrayOf(0, 100, 310, 330, 500, 900, 10000)
 
     fun runFullBenchmark(
-        nn: NeuralNet,
-        pastCheckpoint: NeuralNet?,
+        nn: ChessNet,
+        pastCheckpoint: ChessNet?,
         gamesPerLevel: Int = 6
     ): BenchmarkReport {
         val vsRandom = playMatchVsBot(nn, gamesPerLevel) { _, moves ->
@@ -66,7 +66,7 @@ object Benchmarks {
     }
 
     private fun playMatchVsBot(
-        nn: NeuralNet,
+        nn: ChessNet,
         numGames: Int,
         opponentPolicy: (ChessState, List<ChessMove>) -> ChessMove
     ): MatchStats {
@@ -203,7 +203,7 @@ object Benchmarks {
         return score
     }
 
-    fun probeEmergentPieceValues(nn: NeuralNet): Map<Int, Float> {
+    fun probeEmergentPieceValues(nn: ChessNet): Map<Int, Float> {
         val mode = nn.mode
         val size = mode.size
         val baseBoard = IntArray(mode.numSquares)

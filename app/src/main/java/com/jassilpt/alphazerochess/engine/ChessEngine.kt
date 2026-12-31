@@ -4,11 +4,13 @@ import kotlin.math.abs
 
 enum class BoardMode(val size: Int, val shortLabel: String) {
     MINI_5X5(5, "5×5 Mini"),
-    STANDARD_8X8(8, "8×8 Standard");
+    STANDARD_8X8(8, "8×8 MLP"),
+    STANDARD_8X8_RESNET(8, "8×8 ResNet");
 
+    val isStandard8x8: Boolean get() = size == 8
     val numSquares: Int get() = size * size
     val numActions: Int get() = numSquares * numSquares
-    val nnInputSize: Int get() = 12 * numSquares + (if (this == STANDARD_8X8) 4 else 0)
+    val nnInputSize: Int get() = 12 * numSquares + (if (isStandard8x8) 4 else 0)
     val maxHalfMoves: Int get() = if (this == MINI_5X5) 50 else 100
     val maxPlies: Int get() = if (this == MINI_5X5) 100 else 220
 }
@@ -313,7 +315,7 @@ object ChessEngine {
                         if (board[fwd] == EMPTY) {
                             tryAdd(sq, fwd)
                             // 8x8 double push from start rank
-                            if (state.mode == BoardMode.STANDARD_8X8) {
+                            if (state.mode.isStandard8x8) {
                                 val startRank = if (turn == 1) 6 else 1
                                 if (r == startRank) {
                                     val dbl = (r + 2 * dr) * size + c
@@ -356,7 +358,7 @@ object ChessEngine {
                         }
                     }
                     // Castling (8x8 only)
-                    if (state.mode == BoardMode.STANDARD_8X8 && !isInCheck(board, size, turn)) {
+                    if (state.mode.isStandard8x8 && !isInCheck(board, size, turn)) {
                         if (turn == 1 && sq == 60) {
                             if ((state.castlingRights and 1) != 0 &&
                                 board[61] == EMPTY && board[62] == EMPTY && board[63] == ROOK &&
@@ -444,7 +446,7 @@ object ChessEngine {
         if (p == -PAWN && toRow == size - 1) nb[move.to] = -QUEEN
 
         // 8x8 special updates
-        if (state.mode == BoardMode.STANDARD_8X8) {
+        if (state.mode.isStandard8x8) {
             // Double pawn push sets enPassantSq
             if (type == PAWN && abs(move.to / size - move.from / size) == 2) {
                 nextEp = ((move.from / size + move.to / size) / 2) * size + (move.from % size)

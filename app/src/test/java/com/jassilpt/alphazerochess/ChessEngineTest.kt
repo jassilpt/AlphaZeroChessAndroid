@@ -2,6 +2,8 @@ package com.jassilpt.alphazerochess
 
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.NeuralNet
+import com.jassilpt.alphazerochess.ai.ResNetChessNet
+import com.jassilpt.alphazerochess.ai.TrainingSample
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
 import org.junit.Assert.assertEquals
@@ -21,17 +23,55 @@ class ChessEngineTest {
         val m8 = ChessEngine.generateLegalMoves(s8)
         // 8 pawns * 2 + 2 knights * 2 = 20 legal moves
         assertEquals(20, m8.size)
+
+        val sResNet = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
+        val mResNet = ChessEngine.generateLegalMoves(sResNet)
+        assertEquals(20, mResNet.size)
     }
 
     @Test
-    fun mctsAndNeuralNetRunCleanlyOnBothModes() {
+    fun mctsAndNeuralNetRunCleanlyOnAllModes() {
         for (mode in BoardMode.entries) {
-            val nn = NeuralNet(mode)
+            val nn = if (mode == BoardMode.STANDARD_8X8_RESNET) {
+                ResNetChessNet(mode)
+            } else {
+                NeuralNet(mode)
+            }
             val state = ChessEngine.createInitialState(mode)
             val res = MCTS.search(nn, state, iterations = 10, addDirichletNoise = true)
             assertNotNull(res.bestMove)
             assertTrue(res.thoughts.isNotEmpty())
         }
+    }
+
+    @Test
+    fun resNetTrainCloneAndJsonRoundTrip() {
+        val net = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
+        val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
+        val moves = ChessEngine.generateLegalMoves(state)
+        val res = MCTS.search(net, state, iterations = 8, addDirichletNoise = true)
+        val legalActions = moves.map { ChessEngine.moveToAction(it, state.turn, 8) }.toIntArray()
+        val sample = TrainingSample(
+            activeIndices = NeuralNet.encodeSparse(state),
+            legalActions = legalActions,
+            targetPi = res.policyTarget,
+            targetZ = 0.25f
+        )
+        val loss = net.trainBatch(listOf(sample, sample), lr = 0.001f)
+        assertTrue(!loss.valLoss.isNaN() && !loss.polLoss.isNaN())
+        assertEquals(1, net.stepCount)
+
+        val cloned = net.cloneForInference()
+        val evalOrig = net.evaluate(state, legalActions)
+        val evalClone = cloned.evaluate(state, legalActions)
+        assertEquals(evalOrig.value, evalClone.value, 1e-4f)
+
+        val json = net.toJsonString()
+        val restored = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
+        restored.fromJsonString(json)
+        assertEquals(1, restored.stepCount)
+        val evalRestored = restored.evaluate(state, legalActions)
+        assertEquals(evalOrig.value, evalRestored.value, 1e-4f)
     }
 
     @Test

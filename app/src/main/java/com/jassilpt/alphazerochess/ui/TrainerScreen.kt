@@ -65,7 +65,7 @@ fun TrainerScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Mode Switcher (5x5 vs 8x8)
+        // 1. Mode Switcher (5x5 Mini vs 8x8 MLP vs 8x8 ResNet)
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
             shape = RoundedCornerShape(12.dp)
@@ -73,12 +73,13 @@ fun TrainerScreen(
             Column(modifier = Modifier.padding(12.dp)) {
                 Text("Board Mode (Separate Saved Brains)", color = Color(0xFF94A3B8), fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (m in BoardMode.entries) {
                         val selected = state.mode == m
                         Button(
                             onClick = { TrainingManager.switchMode(m) },
-                            enabled = !state.isTraining,
+                            enabled = !state.isTraining && !state.isDistilling,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (selected) Color(0xFF6366F1) else Color(0xFF1E293B),
                                 contentColor = Color.White,
@@ -87,9 +88,47 @@ fun TrainerScreen(
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(m.shortLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(
+                                m.shortLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
                         }
                     }
+                }
+                if (state.mode == BoardMode.STANDARD_8X8_RESNET) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { TrainingManager.distillResNetFromMlp(ctx) },
+                        enabled = !state.isTraining && !state.isDistilling && state.mlpSteps > 0,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF0EA5E9),
+                            contentColor = Color(0xFF0B0F19),
+                            disabledContainerColor = Color(0xFF1E293B),
+                            disabledContentColor = Color(0xFF64748B)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (state.isDistilling) "Distilling 8×8 MLP → ResNet..."
+                            else "⚡ Inherit from 8×8 MLP (Distill)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (state.mlpSteps > 0)
+                            "Teacher 8×8 MLP brain ready (${state.mlpSteps} NN steps) — transfers knowledge without touching MLP weights."
+                        else
+                            "No trained 8×8 MLP brain found yet (switch to 8×8 MLP & train or import first).",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -179,6 +218,7 @@ fun TrainerScreen(
                             if (state.isTraining) TrainingService.stop(ctx)
                             else TrainingService.start(ctx)
                         },
+                        enabled = !state.isDistilling,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (state.isTraining) Color(0xFFF59E0B) else Color(0xFF10B981)
                         ),
@@ -193,6 +233,7 @@ fun TrainerScreen(
                     }
                     OutlinedButton(
                         onClick = { TrainingManager.runManualBenchmark(ctx) },
+                        enabled = !state.isDistilling,
                         modifier = Modifier.weight(0.9f)
                     ) {
                         Text("Benchmark", fontSize = 12.sp, color = Color.White, maxLines = 1)
@@ -366,6 +407,7 @@ fun TrainerScreen(
             ) {
                 OutlinedButton(
                     onClick = onExportJson,
+                    enabled = !state.isDistilling,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -373,6 +415,7 @@ fun TrainerScreen(
                 }
                 OutlinedButton(
                     onClick = onImportJson,
+                    enabled = !state.isDistilling,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -380,6 +423,7 @@ fun TrainerScreen(
                 }
                 OutlinedButton(
                     onClick = { TrainingManager.resetBrain(ctx) },
+                    enabled = !state.isDistilling,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF43F5E)),
                     modifier = Modifier.weight(0.8f)
