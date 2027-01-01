@@ -21,7 +21,7 @@ class SearchNode internal constructor(
     val hash: Long = state.positionHash(),
     var visits: Int = 0,
     var totalValue: Float = 0f,
-    var edges: Array<Edge>? = null,
+    internal var edges: Array<Edge>? = null,
     var isTerminal: Boolean = false,
     var terminalValue: Float = 0f
 )
