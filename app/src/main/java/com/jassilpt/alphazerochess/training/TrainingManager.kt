@@ -429,7 +429,7 @@ object TrainingManager {
         when {
             steps < 25000 -> 0.0005f
             steps < 60000 -> 0.00025f
-            steps < 190000 -> 0.00020f
+            steps < 170000 -> 0.00020f
             else -> 0.00012f
         }
     } else {
@@ -675,7 +675,7 @@ object TrainingManager {
 
             val chosenMove: ChessMove = if (nn.mode.isStandard8x8) {
                 when {
-                    !isEndgameStart && state.ply < 6 && rng.nextFloat() < 0.20f -> {
+                    !isEndgameStart && state.ply < 6 && rng.nextFloat() < 0.10f -> {
                         legal[rng.nextInt(legal.size)]
                     }
                     state.ply < 12 -> {
@@ -724,7 +724,7 @@ object TrainingManager {
             yield()
         }
 
-        val outcomeWeight = if (nn.mode == BoardMode.STANDARD_8X8_RESNET) 0.85f else 0.60f
+        val outcomeWeight = if (nn.mode == BoardMode.STANDARD_8X8_RESNET) 0.70f else 0.60f
         for (rec in history) {
             val outcomeZ = if (winner == 0) -0.15f else if (winner == rec.turn) 1f else -1f
             val bootstrappedZ = (outcomeWeight * outcomeZ + (1f - outcomeWeight) * rec.bestQ).coerceIn(-1f, 1f)
@@ -747,8 +747,9 @@ object TrainingManager {
     ): List<TrainingSample> {
         val out = ArrayList<TrainingSample>(size)
         val decCount = if (mode == BoardMode.STANDARD_8X8_RESNET) {
+            val targetDec = (size * 65 + 50) / 100 // 65% decisive / 35% general
             when {
-                decBuf.size >= size / 2 -> size / 2 // 50% decisive / 50% general (keeps middlegames strong)
+                decBuf.size >= targetDec -> targetDec
                 decBuf.isNotEmpty() -> decBuf.size
                 else -> 0
             }
