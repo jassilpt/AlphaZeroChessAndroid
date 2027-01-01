@@ -30,10 +30,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,11 +45,13 @@ import com.jassilpt.alphazerochess.ai.MoveThought
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
 import com.jassilpt.alphazerochess.engine.ChessState
+import com.jassilpt.alphazerochess.storage.BrainStorage
 import com.jassilpt.alphazerochess.training.TrainingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 
 data class PlaySession(
     val humanSide: Int = 1,
@@ -62,21 +66,44 @@ data class PlaySession(
 
 object PlayStateHolder {
     private val sessions = mutableMapOf<BoardMode, MutableStateFlow<PlaySession>>()
+    private val saveExecutor = Executors.newSingleThreadExecutor()
 
-    fun flowFor(mode: BoardMode): MutableStateFlow<PlaySession> {
-        return sessions.getOrPut(mode) {
-            MutableStateFlow(PlaySession(state = ChessEngine.createInitialState(mode)))
+    fun flowFor(ctx: Context, mode: BoardMode): MutableStateFlow<PlaySession> {
+        val appCtx = ctx.applicationContext
+        synchronized(sessions) {
+            return sessions.getOrPut(mode) {
+                val restored = BrainStorage.loadPlaySession(appCtx, mode)
+                MutableStateFlow(restored ?: PlaySession(state = ChessEngine.createInitialState(mode)))
+            }
+        }
+    }
+
+    fun update(ctx: Context, mode: BoardMode, persist: Boolean = true, transform: (PlaySession) -> PlaySession) {
+        val appCtx = ctx.applicationContext
+        val flow = flowFor(appCtx, mode)
+        val next = synchronized(sessions) {
+            val updated = transform(flow.value)
+            flow.value = updated
+            updated
+        }
+        if (persist) {
+            saveExecutor.execute {
+                val snapshot = flow.value
+                BrainStorage.savePlaySession(appCtx, mode, snapshot)
+            }
         }
     }
 }
 
 @Composable
 fun PlayScreen() {
+    val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext }
     val trainerState by TrainingManager.uiState.collectAsState()
     val mode = trainerState.mode
     val scope = rememberCoroutineScope()
 
-    val sessionFlow = remember(mode) { PlayStateHolder.flowFor(mode) }
+    val sessionFlow = remember(mode) { PlayStateHolder.flowFor(appCtx, mode) }
     val session by sessionFlow.collectAsState()
     var aiThinking by remember { mutableStateOf(false) }
 
@@ -93,18 +120,23 @@ fun PlayScreen() {
         val depth = sessionFlow.value.aiDepth
         scope.launch {
             val res = withContext(Dispatchers.Default) {
+                TrainingManager.init(appCtx)
                 val nn = TrainingManager.getNet(mode).cloneForInference()
                 MCTS.search(nn, currentState, iterations = depth, addDirichletNoise = false)
             }
             if (res.bestMove != null) {
-                val cur = sessionFlow.value
-                val newWhiteEval = if (cur.state.turn == 1) res.rootValue else -res.rootValue
-                sessionFlow.value = cur.copy(
-                    history = cur.history + cur.state,
-                    evalWhite = newWhiteEval,
-                    thoughts = res.thoughts.take(6),
-                    state = ChessEngine.applyMove(cur.state, res.bestMove)
-                )
+                PlayStateHolder.update(appCtx, mode) { cur ->
+                    if (cur.state !== currentState) cur
+                    else {
+                        val newWhiteEval = if (cur.state.turn == 1) res.rootValue else -res.rootValue
+                        cur.copy(
+                            history = cur.history + cur.state,
+                            evalWhite = newWhiteEval,
+                            thoughts = res.thoughts.take(6),
+                            state = ChessEngine.applyMove(cur.state, res.bestMove)
+                        )
+                    }
+                }
             }
             aiThinking = false
         }
@@ -144,7 +176,7 @@ fun PlayScreen() {
                 modifier = Modifier.weight(1f)
             )
             OutlinedButton(
-                onClick = { sessionFlow.value = session.copy(flipped = !session.flipped) },
+                onClick = { PlayStateHolder.update(appCtx, mode) { it.copy(flipped = !it.flipped) } },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.height(32.dp)
             ) {
@@ -181,15 +213,17 @@ fun PlayScreen() {
                         legalMoves.find { it.from == session.selectedSq && it.to == sq }
                     } else null
                     if (move != null) {
-                        sessionFlow.value = session.copy(
-                            history = session.history + playState,
-                            state = ChessEngine.applyMove(playState, move),
-                            selectedSq = -1
-                        )
+                        PlayStateHolder.update(appCtx, mode, persist = true) { cur ->
+                            cur.copy(
+                                history = cur.history + cur.state,
+                                state = ChessEngine.applyMove(cur.state, move),
+                                selectedSq = -1
+                            )
+                        }
                     } else if (playState.board[sq] * session.humanSide > 0) {
-                        sessionFlow.value = session.copy(selectedSq = sq)
+                        PlayStateHolder.update(appCtx, mode, persist = false) { it.copy(selectedSq = sq) }
                     } else {
-                        sessionFlow.value = session.copy(selectedSq = -1)
+                        PlayStateHolder.update(appCtx, mode, persist = false) { it.copy(selectedSq = -1) }
                     }
                 }
             },
@@ -211,13 +245,17 @@ fun PlayScreen() {
             }
             Button(
                 onClick = {
-                    val newSide = if (session.humanSide == 1) -1 else 1
-                    sessionFlow.value = PlaySession(
-                        humanSide = newSide,
-                        flipped = (newSide == -1),
-                        state = ChessEngine.createInitialState(mode),
-                        aiDepth = session.aiDepth
-                    )
+                    if (!aiThinking) {
+                        PlayStateHolder.update(appCtx, mode) { cur ->
+                            val newSide = if (cur.humanSide == 1) -1 else 1
+                            PlaySession(
+                                humanSide = newSide,
+                                flipped = (newSide == -1),
+                                state = ChessEngine.createInitialState(mode),
+                                aiDepth = cur.aiDepth
+                            )
+                        }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -228,17 +266,22 @@ fun PlayScreen() {
             Button(
                 onClick = {
                     if (!aiThinking && session.history.isNotEmpty()) {
-                        val h = session.history.toMutableList()
-                        var restored = session.state
-                        while (h.isNotEmpty()) {
-                            restored = h.removeAt(h.lastIndex)
-                            if (restored.turn == session.humanSide) break
+                        PlayStateHolder.update(appCtx, mode) { cur ->
+                            if (cur.history.isEmpty()) cur
+                            else {
+                                val h = cur.history.toMutableList()
+                                var restored = cur.state
+                                while (h.isNotEmpty()) {
+                                    restored = h.removeAt(h.lastIndex)
+                                    if (restored.turn == cur.humanSide) break
+                                }
+                                cur.copy(
+                                    state = restored,
+                                    history = h,
+                                    selectedSq = -1
+                                )
+                            }
                         }
-                        sessionFlow.value = session.copy(
-                            state = restored,
-                            history = h,
-                            selectedSq = -1
-                        )
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
@@ -249,12 +292,16 @@ fun PlayScreen() {
             }
             Button(
                 onClick = {
-                    sessionFlow.value = PlaySession(
-                        humanSide = session.humanSide,
-                        flipped = session.flipped,
-                        state = ChessEngine.createInitialState(mode),
-                        aiDepth = session.aiDepth
-                    )
+                    if (!aiThinking) {
+                        PlayStateHolder.update(appCtx, mode) { cur ->
+                            PlaySession(
+                                humanSide = cur.humanSide,
+                                flipped = cur.flipped,
+                                state = ChessEngine.createInitialState(mode),
+                                aiDepth = cur.aiDepth
+                            )
+                        }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -275,7 +322,7 @@ fun PlayScreen() {
                     listOf(10, 25, 50, 100).forEach { d ->
                         val active = session.aiDepth == d
                         OutlinedButton(
-                            onClick = { sessionFlow.value = session.copy(aiDepth = d) },
+                            onClick = { PlayStateHolder.update(appCtx, mode) { it.copy(aiDepth = d) } },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = if (active) Color(0xFF6366F1) else Color.Transparent,

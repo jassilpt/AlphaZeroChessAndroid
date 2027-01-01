@@ -121,4 +121,58 @@ class ChessEngineTest {
         val report5 = com.jassilpt.alphazerochess.ai.Benchmarks.runFullBenchmark(nn5, null, gamesPerLevel = 2)
         assertTrue(report5.estimatedElo in 400..1550)
     }
+
+    @Test
+    fun playSessionRoundTripPersistsStateAndHistory() {
+        for (mode in BoardMode.entries) {
+            val s0 = ChessEngine.createInitialState(mode)
+            val m1 = ChessEngine.generateLegalMoves(s0).first()
+            val s1 = ChessEngine.applyMove(s0, m1)
+            val m2 = ChessEngine.generateLegalMoves(s1).first()
+            val s2 = ChessEngine.applyMove(s1, m2)
+
+            val thoughts = listOf(
+                com.jassilpt.alphazerochess.ai.MoveThought(
+                    move = m2,
+                    algebraic = ChessEngine.moveToAlgebraic(m2, mode.size),
+                    visits = 19,
+                    prior = 0.25f,
+                    qValue = 0.14f
+                )
+            )
+            val orig = com.jassilpt.alphazerochess.ui.PlaySession(
+                humanSide = -1,
+                flipped = true,
+                state = s2,
+                history = listOf(s0, s1),
+                selectedSq = 12,
+                thoughts = thoughts,
+                evalWhite = -0.35f,
+                aiDepth = 100
+            )
+            val baos = java.io.ByteArrayOutputStream()
+            java.io.DataOutputStream(baos).use { out ->
+                com.jassilpt.alphazerochess.storage.BrainStorage.writePlaySession(out, orig)
+            }
+            val restored = java.io.DataInputStream(java.io.ByteArrayInputStream(baos.toByteArray())).use { inp ->
+                com.jassilpt.alphazerochess.storage.BrainStorage.readPlaySession(inp, mode)
+            }
+            assertNotNull(restored)
+            restored!!
+            assertEquals(-1, restored.humanSide)
+            assertEquals(true, restored.flipped)
+            assertEquals(-1, restored.selectedSq)
+            assertEquals(100, restored.aiDepth)
+            assertEquals(-0.35f, restored.evalWhite, 1e-4f)
+            assertEquals(s2.positionHash(), restored.state.positionHash())
+            assertEquals(s2.ply, restored.state.ply)
+            assertEquals(s2.lastMove, restored.state.lastMove)
+            assertEquals(2, restored.history.size)
+            assertEquals(s0.positionHash(), restored.history[0].positionHash())
+            assertEquals(s1.positionHash(), restored.history[1].positionHash())
+            assertEquals(1, restored.thoughts.size)
+            assertEquals(m2, restored.thoughts[0].move)
+            assertEquals(19, restored.thoughts[0].visits)
+        }
+    }
 }
