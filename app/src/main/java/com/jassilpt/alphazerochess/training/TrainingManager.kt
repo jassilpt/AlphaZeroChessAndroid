@@ -6,6 +6,7 @@ import com.jassilpt.alphazerochess.ai.ChessNet
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.NeuralNet
 import com.jassilpt.alphazerochess.ai.ResNetChessNet
+import com.jassilpt.alphazerochess.ai.SearchNode
 import com.jassilpt.alphazerochess.ai.TrainingSample
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
@@ -231,7 +232,7 @@ object TrainingManager {
                                 statusNote = "Training ResNet (${i + 1}/$iters, LR=${formatLr(activeLr)})..."
                             )
                         }
-                        val batch = samplePrioritizedBatch(buf, decBuf, batchSize)
+                        val batch = samplePrioritizedBatch(buf, decBuf, batchSize, mode)
                         val loss = nn.trainBatch(batch, lr = activeLr)
                         vSum += loss.valLoss
                         pSum += loss.polLoss
@@ -428,7 +429,8 @@ object TrainingManager {
         when {
             steps < 25000 -> 0.0005f
             steps < 60000 -> 0.00025f
-            else -> 0.00015f
+            steps < 190000 -> 0.00020f
+            else -> 0.00012f
         }
     } else {
         when {
@@ -628,14 +630,16 @@ object TrainingManager {
         maxDecBuf: Int,
         onMove: (ChessState, Float) -> Unit
     ): Int {
-        val endgameChance = 0.15f
-        var state = if (rng.nextFloat() < endgameChance) {
+        val endgameChance = if (nn.mode == BoardMode.STANDARD_8X8_RESNET) 0.25f else 0.15f
+        val isEndgameStart = rng.nextFloat() < endgameChance
+        var state = if (isEndgameStart) {
             ChessEngine.createRandomEndgameState(nn.mode, rng)
         } else {
             ChessEngine.createInitialState(nn.mode)
         }
         val repMap = HashMap<Long, Int>()
         val history = ArrayList<PlyRecord>(64)
+        var treeNode: SearchNode? = null
         var winner = 0
 
         while (true) {
@@ -650,7 +654,15 @@ object TrainingManager {
             }
 
             val depth = _uiState.value.mctsDepth
-            val mctsRes = MCTS.search(nn, state, iterations = depth, addDirichletNoise = true)
+            val mctsRes = MCTS.search(
+                nn = nn,
+                rootState = state,
+                iterations = depth,
+                addDirichletNoise = true,
+                reuseNode = treeNode,
+                historyHashes = repMap
+            )
+            // Always record pure MCTS pi BEFORE exploration move selection
             history.add(
                 PlyRecord(
                     active = NeuralNet.encodeSparse(state),
@@ -661,17 +673,44 @@ object TrainingManager {
                 )
             )
 
-            val tempPlies = if (nn.mode.isStandard8x8) 26 else 12
-            val chosenMove: ChessMove = if (state.ply < tempPlies) {
+            val chosenMove: ChessMove = if (nn.mode.isStandard8x8) {
+                when {
+                    !isEndgameStart && state.ply < 6 && rng.nextFloat() < 0.20f -> {
+                        legal[rng.nextInt(legal.size)]
+                    }
+                    state.ply < 12 -> {
+                        val r = rng.nextFloat()
+                        var cum = 0f
+                        var picked = legal.last()
+                        for (i in mctsRes.pi.indices) {
+                            cum += mctsRes.pi[i]
+                            if (r <= cum) { picked = legal[i]; break }
+                        }
+                        picked
+                    }
+                    state.ply < 22 -> {
+                        var sumSq = 0.0
+                        for (p in mctsRes.pi) sumSq += p.toDouble() * p.toDouble()
+                        if (sumSq > 0.0) {
+                            val r = rng.nextDouble() * sumSq
+                            var cum = 0.0
+                            var picked = legal.last()
+                            for (i in mctsRes.pi.indices) {
+                                cum += mctsRes.pi[i].toDouble() * mctsRes.pi[i].toDouble()
+                                if (r <= cum) { picked = legal[i]; break }
+                            }
+                            picked
+                        } else mctsRes.bestMove!!
+                    }
+                    else -> mctsRes.bestMove!!
+                }
+            } else if (state.ply < 12) {
                 val r = rng.nextFloat()
                 var cum = 0f
                 var picked = legal.last()
                 for (i in mctsRes.pi.indices) {
                     cum += mctsRes.pi[i]
-                    if (r <= cum) {
-                        picked = legal[i]
-                        break
-                    }
+                    if (r <= cum) { picked = legal[i]; break }
                 }
                 picked
             } else {
@@ -679,14 +718,16 @@ object TrainingManager {
             }
 
             val whiteEval = if (state.turn == 1) mctsRes.rootValue else -mctsRes.rootValue
+            treeNode = MCTS.advanceTree(mctsRes.rootNode, chosenMove)
             state = ChessEngine.applyMove(state, chosenMove)
             onMove(state, whiteEval)
             yield()
         }
 
+        val outcomeWeight = if (nn.mode == BoardMode.STANDARD_8X8_RESNET) 0.85f else 0.60f
         for (rec in history) {
             val outcomeZ = if (winner == 0) -0.15f else if (winner == rec.turn) 1f else -1f
-            val bootstrappedZ = (0.60f * outcomeZ + 0.40f * rec.bestQ).coerceIn(-1f, 1f)
+            val bootstrappedZ = (outcomeWeight * outcomeZ + (1f - outcomeWeight) * rec.bestQ).coerceIn(-1f, 1f)
             val sample = TrainingSample(rec.active, rec.legalActions, rec.pi, bootstrappedZ)
             if (buf.size >= maxBuf) buf.removeAt(0)
             buf.add(sample)
@@ -701,13 +742,22 @@ object TrainingManager {
     private fun samplePrioritizedBatch(
         buf: List<TrainingSample>,
         decBuf: List<TrainingSample>,
-        size: Int
+        size: Int,
+        mode: BoardMode
     ): List<TrainingSample> {
         val out = ArrayList<TrainingSample>(size)
-        val decCount = when {
-            decBuf.size >= 24 -> (size * 3) / 4 // 75% decisive (24 of 32)
-            decBuf.isNotEmpty() -> size / 2
-            else -> 0
+        val decCount = if (mode == BoardMode.STANDARD_8X8_RESNET) {
+            when {
+                decBuf.size >= size / 2 -> size / 2 // 50% decisive / 50% general (keeps middlegames strong)
+                decBuf.isNotEmpty() -> decBuf.size
+                else -> 0
+            }
+        } else {
+            when {
+                decBuf.size >= 24 -> (size * 3) / 4 // 75% decisive for MLP / Mini
+                decBuf.isNotEmpty() -> size / 2
+                else -> 0
+            }
         }
         for (i in 0 until decCount) {
             out.add(decBuf[rng.nextInt(decBuf.size)])

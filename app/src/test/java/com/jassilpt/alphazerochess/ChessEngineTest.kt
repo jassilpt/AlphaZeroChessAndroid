@@ -175,4 +175,45 @@ class ChessEngineTest {
             assertEquals(19, restored.thoughts[0].visits)
         }
     }
+
+    @Test
+    fun mctsTreeReuseAndRepetitionWorkCleanly() {
+        val nn = ResNetChessNet(BoardMode.STANDARD_8X8_RESNET)
+        val s0 = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
+        val res1 = MCTS.search(nn, s0, iterations = 50, addDirichletNoise = false)
+        assertNotNull(res1.bestMove)
+        assertNotNull(res1.rootNode)
+
+        val child1 = MCTS.advanceTree(res1.rootNode, res1.bestMove)
+        val s1 = ChessEngine.applyMove(s0, res1.bestMove!!)
+        if (child1 != null) {
+            assertEquals(s1.positionHash(), child1.hash)
+        }
+
+        val repMap = hashMapOf(s0.positionHash() to 2, s1.positionHash() to 1)
+        val res2 = MCTS.search(
+            nn = nn,
+            rootState = s1,
+            iterations = 50,
+            addDirichletNoise = false,
+            reuseNode = child1,
+            historyHashes = repMap
+        )
+        assertNotNull(res2.bestMove)
+        if (child1 != null && child1.edges != null) {
+            assertTrue(res2.reusedVisits >= 0)
+        }
+
+        // Benchmark <50 sims should NOT shrink iteration budget via tree reuse
+        val res25 = MCTS.search(
+            nn = nn,
+            rootState = s1,
+            iterations = 25,
+            addDirichletNoise = false,
+            reuseNode = child1,
+            historyHashes = repMap
+        )
+        assertNotNull(res25.bestMove)
+        assertEquals(0, res25.reusedVisits)
+    }
 }

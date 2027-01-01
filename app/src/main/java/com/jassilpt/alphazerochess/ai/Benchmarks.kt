@@ -92,7 +92,13 @@ object Benchmarks {
                     break
                 }
                 val move = if (state.turn == aiSide) {
-                    MCTS.search(nn, state, iterations = mctsIters, addDirichletNoise = false).bestMove!!
+                    MCTS.search(
+                        nn = nn,
+                        rootState = state,
+                        iterations = mctsIters,
+                        addDirichletNoise = false,
+                        historyHashes = repMap
+                    ).bestMove!!
                 } else {
                     opponentPolicy(state, moves)
                 }

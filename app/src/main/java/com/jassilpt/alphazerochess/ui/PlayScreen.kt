@@ -42,8 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.MoveThought
+import com.jassilpt.alphazerochess.ai.SearchNode
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
+import com.jassilpt.alphazerochess.engine.ChessMove
 import com.jassilpt.alphazerochess.engine.ChessState
 import com.jassilpt.alphazerochess.storage.BrainStorage
 import com.jassilpt.alphazerochess.training.TrainingManager
@@ -66,6 +68,7 @@ data class PlaySession(
 
 object PlayStateHolder {
     private val sessions = mutableMapOf<BoardMode, MutableStateFlow<PlaySession>>()
+    private val searchTrees = mutableMapOf<BoardMode, SearchNode?>()
     private val saveExecutor = Executors.newSingleThreadExecutor()
 
     fun flowFor(ctx: Context, mode: BoardMode): MutableStateFlow<PlaySession> {
@@ -78,13 +81,23 @@ object PlayStateHolder {
         }
     }
 
+    fun getTree(mode: BoardMode): SearchNode? = synchronized(sessions) { searchTrees[mode] }
+
+    fun setTree(mode: BoardMode, node: SearchNode?) {
+        synchronized(sessions) { searchTrees[mode] = node }
+    }
+
+    fun advanceTree(mode: BoardMode, move: ChessMove?) {
+        synchronized(sessions) {
+            searchTrees[mode] = MCTS.advanceTree(searchTrees[mode], move)
+        }
+    }
+
     fun update(ctx: Context, mode: BoardMode, persist: Boolean = true, transform: (PlaySession) -> PlaySession) {
         val appCtx = ctx.applicationContext
         val flow = flowFor(appCtx, mode)
-        val next = synchronized(sessions) {
-            val updated = transform(flow.value)
-            flow.value = updated
-            updated
+        synchronized(sessions) {
+            flow.value = transform(flow.value)
         }
         if (persist) {
             saveExecutor.execute {
@@ -93,6 +106,17 @@ object PlayStateHolder {
             }
         }
     }
+}
+
+private fun buildHistoryHashes(state: ChessState, history: List<ChessState>): HashMap<Long, Int> {
+    val map = HashMap<Long, Int>(history.size + 4)
+    for (h in history) {
+        val hash = h.positionHash()
+        map[hash] = (map[hash] ?: 0) + 1
+    }
+    val curHash = state.positionHash()
+    map[curHash] = (map[curHash] ?: 0) + 1
+    return map
 }
 
 @Composable
@@ -109,8 +133,10 @@ fun PlayScreen() {
 
     val playState = session.state
     val legalMoves = remember(playState) { ChessEngine.generateLegalMoves(playState) }
-    val gameResult = remember(playState, legalMoves) {
-        ChessEngine.getGameResult(playState, legalMovesOpt = legalMoves)
+    val historyHashes = remember(playState, session.history) { buildHistoryHashes(playState, session.history) }
+    val gameResult = remember(playState, legalMoves, historyHashes) {
+        val repCount = historyHashes[playState.positionHash()] ?: 1
+        ChessEngine.getGameResult(playState, repetitionCount = repCount, legalMovesOpt = legalMoves)
     }
 
     fun triggerAi() {
@@ -118,16 +144,26 @@ fun PlayScreen() {
         aiThinking = true
         val currentState = sessionFlow.value.state
         val depth = sessionFlow.value.aiDepth
+        val repSnapshot = historyHashes
+        val cachedTree = PlayStateHolder.getTree(mode)
         scope.launch {
             val res = withContext(Dispatchers.Default) {
                 TrainingManager.init(appCtx)
                 val nn = TrainingManager.getNet(mode).cloneForInference()
-                MCTS.search(nn, currentState, iterations = depth, addDirichletNoise = false)
+                MCTS.search(
+                    nn = nn,
+                    rootState = currentState,
+                    iterations = depth,
+                    addDirichletNoise = false,
+                    reuseNode = cachedTree,
+                    historyHashes = repSnapshot
+                )
             }
             if (res.bestMove != null) {
                 PlayStateHolder.update(appCtx, mode) { cur ->
                     if (cur.state !== currentState) cur
                     else {
+                        PlayStateHolder.setTree(mode, MCTS.advanceTree(res.rootNode, res.bestMove))
                         val newWhiteEval = if (cur.state.turn == 1) res.rootValue else -res.rootValue
                         cur.copy(
                             history = cur.history + cur.state,
@@ -214,6 +250,7 @@ fun PlayScreen() {
                     } else null
                     if (move != null) {
                         PlayStateHolder.update(appCtx, mode, persist = true) { cur ->
+                            PlayStateHolder.advanceTree(mode, move)
                             cur.copy(
                                 history = cur.history + cur.state,
                                 state = ChessEngine.applyMove(cur.state, move),
@@ -246,6 +283,7 @@ fun PlayScreen() {
             Button(
                 onClick = {
                     if (!aiThinking) {
+                        PlayStateHolder.setTree(mode, null)
                         PlayStateHolder.update(appCtx, mode) { cur ->
                             val newSide = if (cur.humanSide == 1) -1 else 1
                             PlaySession(
@@ -266,6 +304,7 @@ fun PlayScreen() {
             Button(
                 onClick = {
                     if (!aiThinking && session.history.isNotEmpty()) {
+                        PlayStateHolder.setTree(mode, null)
                         PlayStateHolder.update(appCtx, mode) { cur ->
                             if (cur.history.isEmpty()) cur
                             else {
@@ -293,6 +332,7 @@ fun PlayScreen() {
             Button(
                 onClick = {
                     if (!aiThinking) {
+                        PlayStateHolder.setTree(mode, null)
                         PlayStateHolder.update(appCtx, mode) { cur ->
                             PlaySession(
                                 humanSide = cur.humanSide,
