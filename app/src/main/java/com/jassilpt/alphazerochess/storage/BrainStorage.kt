@@ -27,7 +27,9 @@ data class PersistedStats(
     val lastValLoss: Float? = null,
     val lastPolLoss: Float? = null,
     val strengthHistory: List<Float> = emptyList(),
-    val lossHistory: List<Float> = emptyList()
+    val lossHistory: List<Float> = emptyList(),
+    val lifetimeStrengthHistory: List<Float> = emptyList(),
+    val lifetimeLossHistory: List<Float> = emptyList()
 )
 
 object BrainStorage {
@@ -60,6 +62,8 @@ object BrainStorage {
                 if (stats.lastPolLoss != null) put("lastPolLoss", stats.lastPolLoss.toDouble())
                 put("strengthHistory", JSONArray(stats.strengthHistory.map { it.toDouble() }))
                 put("lossHistory", JSONArray(stats.lossHistory.map { it.toDouble() }))
+                put("lifetimeStrengthHistory", JSONArray(stats.lifetimeStrengthHistory.map { it.toDouble() }))
+                put("lifetimeLossHistory", JSONArray(stats.lifetimeLossHistory.map { it.toDouble() }))
             }
             statsFile(ctx, nn.mode).writeText(obj.toString())
         } catch (_: Exception) {
@@ -84,12 +88,22 @@ object BrainStorage {
                 val obj = JSONObject(sf.readText())
                 val sHist = mutableListOf<Float>()
                 val lHist = mutableListOf<Float>()
+                val lifeSHist = mutableListOf<Float>()
+                val lifeLHist = mutableListOf<Float>()
                 obj.optJSONArray("strengthHistory")?.let { arr ->
                     for (i in 0 until arr.length()) sHist.add(arr.getDouble(i).toFloat())
                 }
                 obj.optJSONArray("lossHistory")?.let { arr ->
                     for (i in 0 until arr.length()) lHist.add(arr.getDouble(i).toFloat())
                 }
+                obj.optJSONArray("lifetimeStrengthHistory")?.let { arr ->
+                    for (i in 0 until arr.length()) lifeSHist.add(arr.getDouble(i).toFloat())
+                }
+                obj.optJSONArray("lifetimeLossHistory")?.let { arr ->
+                    for (i in 0 until arr.length()) lifeLHist.add(arr.getDouble(i).toFloat())
+                }
+                if (lifeSHist.isEmpty() && sHist.isNotEmpty()) lifeSHist.addAll(sHist)
+                if (lifeLHist.isEmpty() && lHist.isNotEmpty()) lifeLHist.addAll(lHist)
                 return PersistedStats(
                     totalGames = obj.optInt("totalGames", 0),
                     decisiveGames = obj.optInt("decisiveGames", 0),
@@ -106,7 +120,9 @@ object BrainStorage {
                     lastValLoss = if (obj.has("lastValLoss")) obj.getDouble("lastValLoss").toFloat() else null,
                     lastPolLoss = if (obj.has("lastPolLoss")) obj.getDouble("lastPolLoss").toFloat() else null,
                     strengthHistory = sHist,
-                    lossHistory = lHist
+                    lossHistory = lHist,
+                    lifetimeStrengthHistory = lifeSHist,
+                    lifetimeLossHistory = lifeLHist
                 )
             }
         } catch (_: Exception) {

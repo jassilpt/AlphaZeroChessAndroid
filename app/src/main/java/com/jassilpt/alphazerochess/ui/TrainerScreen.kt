@@ -29,6 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -381,12 +384,55 @@ fun TrainerScreen(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131A2A)),
             shape = RoundedCornerShape(12.dp)
         ) {
+            var showAllTime by remember { mutableStateOf(true) }
+            val displayStrength = if (showAllTime && state.lifetimeStrengthHistory.isNotEmpty()) {
+                state.lifetimeStrengthHistory
+            } else {
+                state.strengthHistory
+            }
+            val displayLoss = if (showAllTime && state.lifetimeLossHistory.isNotEmpty()) {
+                state.lifetimeLossHistory
+            } else {
+                state.lossHistory
+            }
             Column(modifier = Modifier.padding(14.dp)) {
-                Text("Strength % & Loss Progress", color = Color.White, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Strength % & Loss Progress", color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(true to "All-Time", false to "Recent").forEach { (allTimeOpt, label) ->
+                            val active = showAllTime == allTimeOpt
+                            OutlinedButton(
+                                onClick = { showAllTime = allTimeOpt },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (active) Color(0xFF6366F1) else Color.Transparent,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text(label, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                val summary = if (displayStrength.size >= 2) {
+                    val startS = displayStrength.first().toInt()
+                    val endS = displayStrength.last().toInt()
+                    val peakS = (displayStrength.maxOrNull() ?: 0f).toInt()
+                    "🟢 Strength: $startS% → $endS% (Peak $peakS%)   🟣 Loss"
+                } else {
+                    "🟢 Strength (0–100%)   🟣 Total Loss"
+                }
+                Text(summary, color = Color(0xFF94A3B8), fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 ProgressChart(
-                    strengthHist = state.strengthHistory,
-                    lossHist = state.lossHistory,
+                    strengthHist = displayStrength,
+                    lossHist = displayLoss,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(130.dp)
@@ -462,6 +508,9 @@ private fun ProgressChart(
     Canvas(modifier = modifier.padding(8.dp)) {
         val w = size.width
         val h = size.height
+        drawLine(Color(0xFF1E293B), Offset(0f, h * 0.25f), Offset(w, h * 0.25f), strokeWidth = 1f)
+        drawLine(Color(0xFF334155), Offset(0f, h * 0.50f), Offset(w, h * 0.50f), strokeWidth = 1.5f)
+        drawLine(Color(0xFF1E293B), Offset(0f, h * 0.75f), Offset(w, h * 0.75f), strokeWidth = 1f)
         if (strengthHist.size >= 2) {
             val path = Path()
             strengthHist.forEachIndexed { idx, v ->
@@ -481,6 +530,5 @@ private fun ProgressChart(
             }
             drawPath(path, color = Color(0xFF6366F1), style = Stroke(width = 3f))
         }
-        drawLine(Color(0xFF1E293B), Offset(0f, h / 2f), Offset(w, h / 2f), strokeWidth = 1f)
     }
 }

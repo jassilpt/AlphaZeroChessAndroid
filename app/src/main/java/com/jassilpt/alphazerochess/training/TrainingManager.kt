@@ -49,6 +49,8 @@ data class TrainerUiState(
     val lastPolLoss: Float? = null,
     val strengthHistory: List<Float> = emptyList(),
     val lossHistory: List<Float> = emptyList(),
+    val lifetimeStrengthHistory: List<Float> = emptyList(),
+    val lifetimeLossHistory: List<Float> = emptyList(),
     val emergentPieceValues: Map<Int, Float> = emptyMap(),
     val liveState: ChessState = ChessEngine.createInitialState(BoardMode.MINI_5X5),
     val liveEval: Float = 0f,
@@ -60,6 +62,22 @@ object TrainingManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var trainingJob: Job? = null
     private val rng = Random()
+
+    private fun appendLifetimePoint(existing: List<Float>, value: Float): List<Float> {
+        val next = existing.toMutableList()
+        next.add(value)
+        if (next.size >= 160) {
+            val compressed = ArrayList<Float>(80)
+            var i = 0
+            while (i + 1 < next.size) {
+                compressed.add((next[i] + next[i + 1]) * 0.5f)
+                i += 2
+            }
+            if (next.size % 2 == 1) compressed.add(next.last())
+            return compressed
+        }
+        return next
+    }
 
     private val nets: Map<BoardMode, ChessNet> = mapOf(
         BoardMode.MINI_5X5 to NeuralNet(BoardMode.MINI_5X5),
@@ -150,6 +168,8 @@ object TrainingManager {
             lastPolLoss = stats.lastPolLoss,
             strengthHistory = stats.strengthHistory,
             lossHistory = stats.lossHistory,
+            lifetimeStrengthHistory = stats.lifetimeStrengthHistory,
+            lifetimeLossHistory = stats.lifetimeLossHistory,
             emergentPieceValues = pvs,
             liveState = ChessEngine.createInitialState(mode),
             liveEval = 0f,
@@ -234,6 +254,8 @@ object TrainingManager {
                 var wdlPast = curStats.wdlPast
                 val sHist = curStats.strengthHistory.toMutableList()
                 val lHist = curStats.lossHistory.toMutableList()
+                var lifeSHist = curStats.lifetimeStrengthHistory
+                var lifeLHist = curStats.lifetimeLossHistory
 
                 if (newTotalGames % benchmarkEvery == 0) {
                     _uiState.value = _uiState.value.copy(
@@ -253,9 +275,12 @@ object TrainingManager {
                     wdlPast = report.vsPastSelf?.shortSummary()
                     sHist.add(strength)
                     if (sHist.size > 100) sHist.removeAt(0)
+                    lifeSHist = appendLifetimePoint(lifeSHist, strength)
                     if (vLoss != null && pLoss != null) {
-                        lHist.add(vLoss + pLoss)
+                        val totL = vLoss + pLoss
+                        lHist.add(totL)
                         if (lHist.size > 100) lHist.removeAt(0)
+                        lifeLHist = appendLifetimePoint(lifeLHist, totL)
                     }
                 }
 
@@ -279,7 +304,9 @@ object TrainingManager {
                     lastValLoss = vLoss,
                     lastPolLoss = pLoss,
                     strengthHistory = sHist,
-                    lossHistory = lHist
+                    lossHistory = lHist,
+                    lifetimeStrengthHistory = lifeSHist,
+                    lifetimeLossHistory = lifeLHist
                 )
                 persistedStats[mode] = curStats
 
@@ -316,6 +343,8 @@ object TrainingManager {
                     lastPolLoss = pLoss,
                     strengthHistory = sHist,
                     lossHistory = lHist,
+                    lifetimeStrengthHistory = lifeSHist,
+                    lifetimeLossHistory = lifeLHist,
                     emergentPieceValues = pvs,
                     statusNote = note
                 )
@@ -344,6 +373,7 @@ object TrainingManager {
             val report = Benchmarks.runFullBenchmark(nn, pastCheckpoints[mode], gamesPerLevel = 8)
             val cur = persistedStats[mode] ?: PersistedStats()
             val sHist = (cur.strengthHistory + report.strengthPercent).takeLast(100)
+            val lifeSHist = appendLifetimePoint(cur.lifetimeStrengthHistory, report.strengthPercent)
             val updatedStats = cur.copy(
                 strengthPercent = report.strengthPercent,
                 estimatedElo = report.estimatedElo,
@@ -355,7 +385,8 @@ object TrainingManager {
                 wdlGreedy = report.vsGreedy.shortSummary(),
                 wdlTactical = report.vsTactical.shortSummary(),
                 wdlPast = report.vsPastSelf?.shortSummary(),
-                strengthHistory = sHist
+                strengthHistory = sHist,
+                lifetimeStrengthHistory = lifeSHist
             )
             persistedStats[mode] = updatedStats
             BrainStorage.saveBrain(ctx.applicationContext, nn, updatedStats)
@@ -370,7 +401,8 @@ object TrainingManager {
                 wdlGreedy = updatedStats.wdlGreedy,
                 wdlTactical = updatedStats.wdlTactical,
                 wdlPast = updatedStats.wdlPast,
-                strengthHistory = updatedStats.strengthHistory
+                strengthHistory = updatedStats.strengthHistory,
+                lifetimeStrengthHistory = updatedStats.lifetimeStrengthHistory
             )
         }
     }
@@ -565,10 +597,13 @@ object TrainingManager {
                 lastValLoss = lastV,
                 lastPolLoss = lastP,
                 strengthHistory = (cur.strengthHistory + report.strengthPercent).takeLast(100),
-                lossHistory = (cur.lossHistory + (lastV + lastP)).takeLast(100)
+                lossHistory = (cur.lossHistory + (lastV + lastP)).takeLast(100),
+                lifetimeStrengthHistory = appendLifetimePoint(cur.lifetimeStrengthHistory, report.strengthPercent),
+                lifetimeLossHistory = appendLifetimePoint(cur.lifetimeLossHistory, lastV + lastP)
             )
             persistedStats[BoardMode.STANDARD_8X8_RESNET] = updatedStats
             BrainStorage.saveBrain(appCtx, student, updatedStats)
+            BrainStorage.saveReplayBuffer(appCtx, BoardMode.STANDARD_8X8_RESNET, resBuf)
             refreshUiFromMode(BoardMode.STANDARD_8X8_RESNET)
             _uiState.value = _uiState.value.copy(
                 isDistilling = false,
