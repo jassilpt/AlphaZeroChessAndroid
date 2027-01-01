@@ -42,6 +42,9 @@ class ChessEngineTest {
             val res = MCTS.search(nn, state, iterations = 10, addDirichletNoise = true)
             assertNotNull(res.bestMove)
             assertTrue(res.thoughts.isNotEmpty())
+            val evalRes = MCTS.search(nn, state, iterations = 10, addDirichletNoise = false)
+            assertNotNull(evalRes.bestMove)
+            assertTrue(evalRes.thoughts.isNotEmpty())
         }
     }
 

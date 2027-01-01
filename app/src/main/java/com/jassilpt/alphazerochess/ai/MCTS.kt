@@ -39,6 +39,7 @@ object MCTS {
     private class Node(
         val state: ChessState,
         var visits: Int = 0,
+        var totalValue: Float = 0f,
         var edges: Array<Edge>? = null,
         var isTerminal: Boolean = false,
         var terminalValue: Float = 0f
@@ -114,29 +115,46 @@ object MCTS {
             }
         }
 
+        // Self-play keeps broad exploration (FPU=0, cPuct=1.5) to preserve decisive checkmates;
+        // Play & Benchmarks focus deeper (FPU = nodeQ - 0.25, cPuct=1.25) for ~3.5x deeper tactical lookahead.
+        val effectivePuct = if (addDirichletNoise) cPuct else minOf(cPuct, 1.25f)
+        val fpuReduction = if (addDirichletNoise) 0f else 0.25f
+
         val rootEdges = Array(rootMoves.size) { i -> Edge(rootMoves[i], rootPriors[i]) }
-        val root = Node(rootState, edges = rootEdges)
+        val root = Node(
+            state = rootState,
+            visits = if (addDirichletNoise) 0 else 1,
+            totalValue = if (addDirichletNoise) 0f else rootEval.value,
+            edges = rootEdges
+        )
+
+        val nodePath = ArrayList<Node>(16)
+        val edgePath = ArrayList<Edge>(16)
 
         for (iter in 0 until iterations) {
             var cur = root
-            val path = ArrayList<Edge>(16)
+            nodePath.clear()
+            edgePath.clear()
 
             while (cur.edges != null && cur.edges!!.isNotEmpty()) {
                 val edges = cur.edges!!
                 var bestEdge = edges[0]
                 var bestScore = Float.NEGATIVE_INFINITY
                 val sqrtN = sqrt((cur.visits + 1e-6f).toDouble()).toFloat()
+                val nodeQ = if (cur.visits > 0) cur.totalValue / cur.visits else 0f
+                val fpu = if (fpuReduction > 0f) nodeQ - fpuReduction else 0f
 
                 for (e in edges) {
-                    val q = if (e.visits > 0) e.totalValue / e.visits else 0f
-                    val u = cPuct * e.prior * sqrtN / (1 + e.visits)
+                    val q = if (e.visits > 0) e.totalValue / e.visits else fpu
+                    val u = effectivePuct * e.prior * sqrtN / (1 + e.visits)
                     val score = q + u
                     if (score > bestScore) {
                         bestScore = score
                         bestEdge = e
                     }
                 }
-                path.add(bestEdge)
+                nodePath.add(cur)
+                edgePath.add(bestEdge)
                 if (bestEdge.child == null) {
                     val nextState = ChessEngine.applyMove(cur.state, bestEdge.move)
                     bestEdge.child = Node(nextState)
@@ -167,15 +185,18 @@ object MCTS {
                 0f
             }
 
-            var v = -leafVal
             cur.visits += 1
-            for (i in path.indices.reversed()) {
-                val e = path[i]
+            cur.totalValue += leafVal
+            var v = -leafVal
+            for (i in edgePath.indices.reversed()) {
+                val pNode = nodePath[i]
+                val e = edgePath[i]
                 e.visits += 1
                 e.totalValue += v
+                pNode.visits += 1
+                pNode.totalValue += v
                 v = -v
             }
-            root.visits += 1
         }
 
         var totalVisits = 0
