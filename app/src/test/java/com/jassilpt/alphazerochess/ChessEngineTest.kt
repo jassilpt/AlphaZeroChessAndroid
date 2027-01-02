@@ -274,7 +274,7 @@ class ChessEngineTest {
         assertTrue("Warmup delta too large: $maxDelta", maxDelta < 0.0005f)
 
         val bench = Benchmarks.runFullBenchmark(net, null, gamesPerLevel = 1)
-        assertTrue(bench.strengthPercent in 0..100)
+        assertTrue(bench.strengthPercent in 0f..100f)
         val pvs = Benchmarks.probeEmergentPieceValues(net)
         assertEquals(5, pvs.size)
     }
