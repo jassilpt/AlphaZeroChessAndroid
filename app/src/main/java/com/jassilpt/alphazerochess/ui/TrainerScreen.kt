@@ -76,13 +76,13 @@ fun TrainerScreen(
             Column(modifier = Modifier.padding(12.dp)) {
                 Text("Board Mode (Separate Saved Brains)", color = Color(0xFF94A3B8), fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     for (m in BoardMode.entries) {
                         val selected = state.mode == m
                         Button(
                             onClick = { TrainingManager.switchMode(m) },
                             enabled = !state.isTraining && !state.isDistilling,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (selected) Color(0xFF6366F1) else Color(0xFF1E293B),
                                 contentColor = Color.White,
@@ -93,10 +93,11 @@ fun TrainerScreen(
                         ) {
                             Text(
                                 m.shortLabel,
-                                fontSize = 12.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
-                                maxLines = 1
+                                maxLines = 2
                             )
                         }
                     }
@@ -129,6 +130,38 @@ fun TrainerScreen(
                             "Teacher 8×8 MLP brain ready (${state.mlpSteps} NN steps) — transfers knowledge without touching MLP weights."
                         else
                             "No trained 8×8 MLP brain found yet (switch to 8×8 MLP & train or import first).",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                }
+                if (state.mode == BoardMode.STANDARD_8X8_SE_PRO) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { TrainingManager.distillSeProFromResNet(ctx) },
+                        enabled = !state.isTraining && !state.isDistilling && state.resNetSteps > 0,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF10B981),
+                            contentColor = Color(0xFF0B0F19),
+                            disabledContainerColor = Color(0xFF1E293B),
+                            disabledContentColor = Color(0xFF64748B)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (state.isDistilling) "Distilling 8×8 ResNet → SE-Pro..."
+                            else "⚡ Inherit from 8×8 ResNet (Distill)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (state.resNetSteps > 0)
+                            "Teacher 8×8 ResNet brain ready (${state.resNetSteps} NN steps) — transfers policy & WDL value without touching ResNet weights."
+                        else
+                            "No trained 8×8 ResNet brain found yet (switch to 8×8 ResNet & train or import first).",
                         color = Color(0xFF94A3B8),
                         fontSize = 11.sp
                     )

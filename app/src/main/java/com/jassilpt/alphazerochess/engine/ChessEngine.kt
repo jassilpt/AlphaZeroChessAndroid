@@ -5,7 +5,8 @@ import kotlin.math.abs
 enum class BoardMode(val size: Int, val shortLabel: String) {
     MINI_5X5(5, "5×5 Mini"),
     STANDARD_8X8(8, "8×8 MLP"),
-    STANDARD_8X8_RESNET(8, "8×8 ResNet");
+    STANDARD_8X8_RESNET(8, "8×8 ResNet"),
+    STANDARD_8X8_SE_PRO(8, "8×8 SE-Pro");
 
     val isStandard8x8: Boolean get() = size == 8
     val numSquares: Int get() = size * size

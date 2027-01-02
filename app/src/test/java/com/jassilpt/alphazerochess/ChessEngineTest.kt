@@ -1,9 +1,12 @@
 package com.jassilpt.alphazerochess
 
+import com.jassilpt.alphazerochess.ai.Benchmarks
 import com.jassilpt.alphazerochess.ai.MCTS
 import com.jassilpt.alphazerochess.ai.NeuralNet
 import com.jassilpt.alphazerochess.ai.ResNetChessNet
 import com.jassilpt.alphazerochess.ai.ResNetNative
+import com.jassilpt.alphazerochess.ai.SeResNetProNative
+import com.jassilpt.alphazerochess.ai.SeResNetProNet
 import com.jassilpt.alphazerochess.ai.TrainingSample
 import com.jassilpt.alphazerochess.engine.BoardMode
 import com.jassilpt.alphazerochess.engine.ChessEngine
@@ -11,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class ChessEngineTest {
     @Test
@@ -28,15 +32,20 @@ class ChessEngineTest {
         val sResNet = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_RESNET)
         val mResNet = ChessEngine.generateLegalMoves(sResNet)
         assertEquals(20, mResNet.size)
+
+        val sSePro = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_SE_PRO)
+        val mSePro = ChessEngine.generateLegalMoves(sSePro)
+        assertEquals(20, mSePro.size)
+        assertTrue(BoardMode.STANDARD_8X8_SE_PRO.isStandard8x8)
     }
 
     @Test
     fun mctsAndNeuralNetRunCleanlyOnAllModes() {
         for (mode in BoardMode.entries) {
-            val nn = if (mode == BoardMode.STANDARD_8X8_RESNET) {
-                ResNetChessNet(mode)
-            } else {
-                NeuralNet(mode)
+            val nn = when (mode) {
+                BoardMode.STANDARD_8X8_RESNET -> ResNetChessNet(mode)
+                BoardMode.STANDARD_8X8_SE_PRO -> SeResNetProNet(mode)
+                else -> NeuralNet(mode)
             }
             val state = ChessEngine.createInitialState(mode)
             val res = MCTS.search(nn, state, iterations = 10, addDirichletNoise = true)
@@ -215,5 +224,58 @@ class ChessEngineTest {
         )
         assertNotNull(res25.bestMove)
         assertEquals(0, res25.reusedVisits)
+    }
+
+    @Test
+    fun seResNetProTrainCloneWarmupAndBenchWorkCleanly() {
+        if (System.getProperty("native.lib.enabled") == "true") {
+            assertTrue("Expected native SE-Pro JNI library to load on CI", SeResNetProNative.isAvailable)
+        }
+        val net = SeResNetProNet(BoardMode.STANDARD_8X8_SE_PRO)
+        val totalParams = net.getWeightArrays().sumOf { it.size }
+        assertEquals(57325, totalParams)
+
+        val state = ChessEngine.createInitialState(BoardMode.STANDARD_8X8_SE_PRO)
+        val moves = ChessEngine.generateLegalMoves(state)
+        val legalActions = moves.map { ChessEngine.moveToAction(it, state.turn, state.mode) }.toIntArray()
+
+        val ev0 = net.evaluate(state, legalActions)
+        assertTrue(ev0.value.isFinite() && ev0.value in -1f..1f)
+        assertEquals(legalActions.size, ev0.priors.size)
+        assertTrue(abs(ev0.priors.sum() - 1f) < 1e-4f)
+
+        val res = MCTS.search(net, state, iterations = 8, addDirichletNoise = true)
+        val sample = TrainingSample(NeuralNet.encodeSparse(state), res.legalActions, res.pi, 1f)
+        val loss1 = net.trainBatch(listOf(sample), lr = 0.001f)
+        val loss2 = net.trainBatch(listOf(sample), lr = 0.001f)
+        assertTrue(loss1.valLoss.isFinite() && loss1.polLoss.isFinite())
+        assertTrue(loss2.valLoss.isFinite() && loss2.polLoss.isFinite())
+        assertEquals(2, net.stepCount)
+
+        val clone = net.cloneForInference()
+        val evOrig = net.evaluate(state, legalActions)
+        val evClone = clone.evaluate(state, legalActions)
+        assertTrue(abs(evOrig.value - evClone.value) < 1e-5f)
+        for (i in evOrig.priors.indices) {
+            assertTrue(abs(evOrig.priors[i] - evClone.priors[i]) < 1e-5f)
+        }
+
+        // Verify 64-step post-restart Adam warmup damps first update after load
+        net.setStepCountForLoad(1000)
+        val w0Before = net.getWeightArrays()[0].copyOf()
+        net.trainBatch(listOf(sample), lr = 0.001f)
+        val w0After = net.getWeightArrays()[0]
+        assertEquals(1001, net.stepCount)
+        var maxDelta = 0f
+        for (i in w0Before.indices) {
+            val d = abs(w0After[i] - w0Before[i])
+            if (d > maxDelta) maxDelta = d
+        }
+        assertTrue("Warmup delta too large: $maxDelta", maxDelta < 0.0005f)
+
+        val bench = Benchmarks.runFullBenchmark(net, null, gamesPerLevel = 1)
+        assertTrue(bench.strengthPercent in 0..100)
+        val pvs = Benchmarks.probeEmergentPieceValues(net)
+        assertEquals(5, pvs.size)
     }
 }

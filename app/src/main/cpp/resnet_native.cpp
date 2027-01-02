@@ -907,3 +907,5 @@ Java_com_jassilpt_alphazerochess_ai_ResNetNative_trainBatch(
 }
 
 } // extern "C"
+
+#include "se_resnet_pro_native.hpp"
